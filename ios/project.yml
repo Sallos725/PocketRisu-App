@@ -12,8 +12,8 @@ settings:
     CODE_SIGN_STYLE: Automatic
     # Xcode > Signing & Capabilities 에서 본인 Apple ID 팀을 고르면 채워집니다.
     DEVELOPMENT_TEAM: ""
-    MARKETING_VERSION: "1.0.5"
-    CURRENT_PROJECT_VERSION: "6"
+    MARKETING_VERSION: "2.0.0"
+    CURRENT_PROJECT_VERSION: "7"
 
 targets:
   PocketRisu:
@@ -58,6 +58,7 @@ targets:
         NSPhotoLibraryAddUsageDescription: 채팅 이미지를 사진에 저장합니다.
         NSCameraUsageDescription: 채팅에 사진을 첨부합니다.
         NSMicrophoneUsageDescription: 음성 입력에 사용합니다.
+        NSFaceIDUsageDescription: 앱 잠금 해제에 Face ID를 사용합니다.
         ITSAppUsesNonExemptEncryption: false
     settings:
       base:

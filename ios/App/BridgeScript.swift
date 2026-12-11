@@ -306,7 +306,7 @@ enum BridgeScript {
     });
   })();
 
-  // ---- generations the page announces ----
+  // ---- generations the page announces (Bridge v2) ----
   const announced = new Set();
   window.addEventListener('pocketrisu:generation', (event) => {
     const d = event.detail;
@@ -314,12 +314,45 @@ enum BridgeScript {
     const jobId = 'chat:' + d.id;
     if (d.type === 'start') {
       announced.add(d.id);
-      post({ type: 'start', jobId, model: d.model || '', title: d.title || '', stage: d.stage || 0 });
+      const msg = {
+        type: 'start',
+        jobId,
+        model: d.model || '',
+        title: d.title || '',
+        stage: d.stage || 0,
+      };
+      if (typeof d.avatar === 'string' && d.avatar.length > 0) msg.avatar = d.avatar;
+      post(msg);
     } else if (d.type === 'progress') {
-      post({ type: 'progress', jobId, chars: d.chars || 0, preview: d.preview || '', thinking: !!d.thinking, extras: !!d.extras, stage: d.stage || 0 });
+      const msg = {
+        type: 'progress',
+        jobId,
+        chars: d.chars || 0,
+        preview: d.preview || '',
+        thinking: !!d.thinking,
+        extras: !!d.extras,
+        stage: d.stage || 0,
+      };
+      if (typeof d.phase === 'string' && d.phase) msg.phase = d.phase;
+      if (typeof d.model === 'string' && d.model) msg.model = d.model;
+      if (typeof d.thoughtChars === 'number' && Number.isFinite(d.thoughtChars)) msg.thoughtChars = Math.max(0, Math.round(d.thoughtChars));
+      if (d.countUnit === 'tokens' || d.countUnit === 'chars') msg.countUnit = d.countUnit;
+      if (typeof d.speed === 'number' && Number.isFinite(d.speed) && d.speed > 0) msg.speed = Math.round(d.speed);
+      if (typeof d.toolName === 'string' && d.toolName) msg.toolName = d.toolName;
+      if (typeof d.retryInfo === 'string' && d.retryInfo) msg.retryInfo = d.retryInfo;
+      post(msg);
     } else if (d.type === 'end') {
       announced.delete(d.id);
-      post({ type: 'end', jobId, status: d.status, chars: d.chars || 0, preview: d.preview || '' });
+      const msg = {
+        type: 'end',
+        jobId,
+        status: d.status,
+        chars: d.chars || 0,
+        preview: d.preview || '',
+      };
+      if (typeof d.thoughtChars === 'number' && Number.isFinite(d.thoughtChars)) msg.thoughtChars = Math.max(0, Math.round(d.thoughtChars));
+      if (d.countUnit === 'tokens' || d.countUnit === 'chars') msg.countUnit = d.countUnit;
+      post(msg);
     }
     keepAlive.update();
   });
@@ -409,9 +442,95 @@ enum BridgeScript {
     };
     const currentStage = () => stageOf(findSpinner());
 
+    const parseNumeric = (str) => {
+      if (!str) return 0;
+      const n = Number(String(str).replace(/,/g, ''));
+      return Number.isFinite(n) ? Math.max(0, Math.round(n)) : 0;
+    };
+
+    const readProviderManagerFloating = () => {
+      try {
+        const el = document.getElementById('yumi-flotting-window');
+        if (!el) return null;
+        if (el.style && el.style.display === 'none') return null;
+        const cs = window.getComputedStyle ? window.getComputedStyle(el) : null;
+        if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0')) return null;
+        const raw = (el.innerText || el.textContent || '').trim();
+        if (!raw) return null;
+
+        let phase = '';
+        let toolName = '';
+        let retryInfo = '';
+        let countUnit = '';
+        let thoughtChars = 0;
+        let outputChars = 0;
+        let speed = null;
+        let model = '';
+
+        if (/도구\s*호출|함수\s*호출|tool\s*call/i.test(raw)) {
+          phase = 'tool';
+          const tm = /(?:도구\s*호출|도구|tool(?:\s*call)?)\s*[:：\-]?\s*([A-Za-z0-9_.\-/]{2,48})/i.exec(raw);
+          if (tm && tm[1]) toolName = tm[1].trim();
+        } else if (/재접속\s*중|재연결\s*중|재시도\s*중|재시도|reconnecting|retrying/i.test(raw)) {
+          phase = 'reconnecting';
+          const rm = /(\d+\s*\/\s*\d+)/.exec(raw);
+          if (rm && rm[1]) retryInfo = rm[1].replace(/\s+/g, '');
+        } else if (/추론\s*중|생각\s*중|thinking/i.test(raw)) {
+          phase = 'thinking';
+        } else if (/출력\s*중|응답\s*생성\s*중|생성\s*중|writing/i.test(raw)) {
+          phase = 'writing';
+        }
+
+        const speedMatch = /(\d+(?:\.\d+)?)\s*(t\/s|tok\/s|tokens\/s|자\/초|c\/s|chars\/s)/i.exec(raw);
+        if (speedMatch) {
+          const v = Math.round(Number(speedMatch[1]));
+          if (Number.isFinite(v) && v > 0) speed = v;
+          if (/t\/s|tok\/s|tokens\/s/i.test(speedMatch[2])) countUnit = 'tokens';
+          else countUnit = 'chars';
+        }
+
+        const thoughtMatch = /추론[^\d\n]{0,12}(\d[\d,]*)\s*(t|tok|tokens|토큰|자)?/i.exec(raw);
+        if (thoughtMatch) {
+          thoughtChars = parseNumeric(thoughtMatch[1]);
+          if (thoughtMatch[2]) {
+            countUnit = /자/.test(thoughtMatch[2]) ? 'chars' : 'tokens';
+          }
+        }
+        const outMatch = /(?:출력|응답|본문)[^\d\n]{0,12}(\d[\d,]*)\s*(t|tok|tokens|토큰|자)?/i.exec(raw);
+        if (outMatch) {
+          outputChars = parseNumeric(outMatch[1]);
+          if (outMatch[2] && !countUnit) {
+            countUnit = /자/.test(outMatch[2]) ? 'chars' : 'tokens';
+          }
+        }
+        if (thoughtChars === 0 && outputChars === 0) {
+          const genericCount = /(\d[\d,]*)\s*(t\b|tok\b|tokens\b|토큰|자)/i.exec(raw);
+          if (genericCount) {
+            const val = parseNumeric(genericCount[1]);
+            const u = /자/.test(genericCount[2]) ? 'chars' : 'tokens';
+            if (!countUnit) countUnit = u;
+            if (phase === 'thinking') thoughtChars = val;
+            else if (phase === 'writing') outputChars = val;
+          }
+        }
+
+        const modelEl = el.querySelector('[data-pm-model], .pm-model, .model-name');
+        if (modelEl && modelEl.textContent) {
+          model = modelEl.textContent.trim().slice(0, 48);
+        } else {
+          const mm = /(?:모델|model)\s*[:：]\s*([^\n·|]{2,48})/i.exec(raw);
+          if (mm && mm[1]) model = mm[1].trim();
+        }
+
+        return { phase, toolName, retryInfo, countUnit: countUnit || 'chars', thoughtChars, outputChars, speed, model };
+      } catch (e) {
+        return null;
+      }
+    };
+
     const readNewestChat = () => {
       const nodes = document.querySelectorAll('.risu-chat');
-      if (!nodes.length) return { idx: -1, text: '', name: '', hasThoughts: false, hasError: false };
+      if (!nodes.length) return { idx: -1, text: '', name: '', hasThoughts: false, thoughtChars: 0, hasError: false };
       let best = nodes[nodes.length - 1];
       let bestIdx = -1;
       for (const el of nodes) {
@@ -421,7 +540,17 @@ enum BridgeScript {
       }
       const hasError = !!best.querySelector('.risu-error, .x-risu-risu-error');
       const bodyEl = best.querySelector('.chattext') || best;
-      const hasThoughts = !!bodyEl.querySelector('details');
+      const pmThoughtEl = bodyEl.querySelector('details[data-pm-thinking="v1"]');
+      const anyThoughtEl = pmThoughtEl || bodyEl.querySelector('details');
+      const hasThoughts = !!anyThoughtEl;
+      let thoughtChars = 0;
+      if (anyThoughtEl) {
+        try {
+          const tc = anyThoughtEl.cloneNode(true);
+          tc.querySelectorAll('summary, script, style, button').forEach((n) => n.remove());
+          thoughtChars = (tc.textContent || '').replace(/\s+/g, ' ').trim().length;
+        } catch (e) {}
+      }
       let text = '';
       try {
         const clone = bodyEl.cloneNode(true);
@@ -431,7 +560,36 @@ enum BridgeScript {
       let name = '';
       const nameEl = best.querySelector('span.text-lg, span.text-xl');
       if (nameEl) name = (nameEl.textContent || '').trim();
-      return { idx: bestIdx, text, name, hasThoughts, hasError };
+      return { idx: bestIdx, text, name, hasThoughts, thoughtChars, hasError };
+    };
+
+    const readCharacterAvatar = () => {
+      try {
+        const nodes = document.querySelectorAll('.risu-chat');
+        let img = null;
+        for (let i = nodes.length - 1; i >= 0; i--) {
+          const el = nodes[i];
+          if (el.querySelector('.justify-end')) continue;
+          const cand = el.querySelector('img');
+          if (cand && cand.complete && cand.naturalWidth > 0) { img = cand; break; }
+        }
+        if (!img) return '';
+        const canvas = document.createElement('canvas');
+        canvas.width = 48;
+        canvas.height = 48;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return '';
+        const sw = img.naturalWidth, sh = img.naturalHeight;
+        const side = Math.min(sw, sh);
+        const sx = (sw - side) / 2, sy = (sh - side) / 2;
+        ctx.drawImage(img, sx, sy, side, side, 0, 0, 48, 48);
+        for (const q of [0.65, 0.45, 0.3]) {
+          const dataUrl = canvas.toDataURL('image/jpeg', q);
+          const b64 = dataUrl.replace(/^data:image\/jpeg;base64,/, '');
+          if (b64.length <= 2400) return b64;
+        }
+      } catch (e) {}
+      return '';
     };
 
     const readCharacterTitle = () => {
@@ -452,24 +610,46 @@ enum BridgeScript {
       const spinner = findSpinner();
       const rawStage = stageOf(spinner);
       const latest = readNewestChat();
+      const pm = readProviderManagerFloating();
       const isNewMsg = latest.idx > active.baseIdx || (latest.idx === active.baseIdx && latest.text !== active.baseText);
       const text = isNewMsg ? latest.text : '';
-      const thinking = isNewMsg && latest.hasThoughts && text.length === 0;
       const extras = rawStage === 4;
-      const stage = extras ? 4 : ((text.length > 0 || thinking) && rawStage < 3 ? 3 : rawStage);
-      if (!force && text.length === active.lastChars && stage === active.lastStage && thinking === active.lastThinking) return;
-      active.lastChars = text.length;
-      active.lastStage = stage;
-      active.lastThinking = thinking;
-      post({
+
+      let phase = pm && pm.phase ? pm.phase : '';
+      if (extras) phase = 'extras';
+      const thinking = phase === 'thinking' || (!phase && isNewMsg && latest.hasThoughts && text.length === 0);
+      const thoughtChars = Math.max(pm ? pm.thoughtChars : 0, isNewMsg ? latest.thoughtChars : 0);
+      const countUnit = pm && pm.countUnit ? pm.countUnit : 'chars';
+      const chars = (pm && pm.countUnit === 'tokens' && pm.outputChars > 0) ? pm.outputChars : text.length;
+      const speed = pm && pm.speed ? pm.speed : null;
+      const toolName = pm ? pm.toolName : '';
+      const retryInfo = pm ? pm.retryInfo : '';
+      const model = pm ? pm.model : '';
+      const stage = extras ? 4 : ((chars > 0 || thinking || phase === 'tool' || phase === 'writing') && rawStage < 3 ? 3 : rawStage);
+
+      const sig = `${chars}|${stage}|${thinking}|${phase}|${thoughtChars}|${countUnit}|${speed || ''}|${toolName}|${retryInfo}|${model}`;
+      if (!force && sig === active.lastSig) return;
+      active.lastSig = sig;
+      active.lastThoughtChars = thoughtChars;
+      active.lastCountUnit = countUnit;
+
+      const msg = {
         type: 'progress',
         jobId: active.jobId,
-        chars: text.length,
+        chars,
         preview: text.slice(-TAIL),
         thinking,
         extras,
         stage,
-      });
+        thoughtChars,
+        countUnit,
+      };
+      if (phase) msg.phase = phase;
+      if (speed !== null) msg.speed = speed;
+      if (toolName) msg.toolName = toolName;
+      if (retryInfo) msg.retryInfo = retryInfo;
+      if (model) msg.model = model;
+      post(msg);
     };
 
     const finish = (cancelledByUpgrade) => {
@@ -485,7 +665,15 @@ enum BridgeScript {
         const isNewMsg = latest.idx > cur.baseIdx || (latest.idx === cur.baseIdx && latest.text !== cur.baseText);
         const text = isNewMsg ? latest.text : '';
         const status = cur.aborted ? 'stopped' : (isNewMsg && latest.hasError ? 'failed' : 'done');
-        post({ type: 'end', jobId: cur.jobId, status, chars: text.length, preview: text.slice(-TAIL) });
+        post({
+          type: 'end',
+          jobId: cur.jobId,
+          status,
+          chars: text.length,
+          preview: text.slice(-TAIL),
+          thoughtChars: Math.max(cur.lastThoughtChars || 0, isNewMsg ? latest.thoughtChars : 0),
+          countUnit: cur.lastCountUnit || 'chars',
+        });
       }
       keepAlive.update();
     };
@@ -499,19 +687,29 @@ enum BridgeScript {
       if (spinner) {
         if (!active) {
           const base = readNewestChat();
+          const pm = readProviderManagerFloating();
           const stage = stageOf(spinner);
           active = {
             jobId: 'dom:' + (++seq),
             baseIdx: base.idx,
             baseText: base.text,
-            lastChars: -1,
-            lastStage: stage,
-            lastThinking: false,
+            lastSig: '',
+            lastThoughtChars: 0,
+            lastCountUnit: 'chars',
             aborted: false,
             endTimer: null,
             pollTimer: setInterval(() => { check(); emitProgress(false); }, 1000),
           };
-          post({ type: 'start', jobId: active.jobId, model: '', title: readCharacterTitle(), stage });
+          const startMsg = {
+            type: 'start',
+            jobId: active.jobId,
+            model: (pm && pm.model) || '',
+            title: readCharacterTitle(),
+            stage,
+          };
+          const avatar = readCharacterAvatar();
+          if (avatar) startMsg.avatar = avatar;
+          post(startMsg);
           keepAlive.update();
         } else {
           if (active.endTimer) { clearTimeout(active.endTimer); active.endTimer = null; }
@@ -556,7 +754,7 @@ enum BridgeScript {
     };
   })();
 
-  // ---- native → page commands (Live Activity stop button, chat deep-link) ----
+  // ---- native → page commands (Live Activity actions, deep-link, edge swipe) ----
   window.__pocketRisuStopGeneration = (jobId) => {
     if (typeof jobId !== 'string' || !jobId) return;
     if (jobId.startsWith('chat:')) {
@@ -572,6 +770,15 @@ enum BridgeScript {
     if (jobId.startsWith('chat:')) {
       window.dispatchEvent(new CustomEvent('pocketrisu:open-chat', { detail: { id: jobId.slice(5) } }));
     }
+  };
+  window.__pocketRisuRerollGeneration = (jobId) => {
+    if (typeof jobId !== 'string' || !jobId) return;
+    const id = jobId.startsWith('chat:') ? jobId.slice(5) : jobId;
+    window.dispatchEvent(new CustomEvent('pocketrisu:reroll', { detail: { id, jobId } }));
+  };
+  window.__pocketRisuEdgeSwipe = (direction) => {
+    if (direction !== 'left' && direction !== 'right') return;
+    window.dispatchEvent(new CustomEvent('pocketrisu:edge-swipe', { detail: { direction } }));
   };
 })();
 """#

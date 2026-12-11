@@ -39,6 +39,7 @@ struct RootView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Binding var reloadTrigger: Int
     @Binding var showSettings: Bool
+    @StateObject private var appLock = AppLockManager()
     @State private var settings = AppSettings.load()
     @State private var loadError: String?
     @State private var isLoading = false
@@ -84,6 +85,16 @@ struct RootView: View {
                     }
                 )
             }
+
+            if appLock.isLocked {
+                AppLockOverlay(manager: appLock)
+                    .transition(.opacity)
+                    .zIndex(100)
+            } else if appLock.isPrivacyObscured {
+                PrivacyBlurOverlay()
+                    .transition(.opacity)
+                    .zIndex(99)
+            }
         }
         .preferredColorScheme(.dark)
         .sheet(isPresented: $showSettings) {
@@ -112,7 +123,11 @@ struct RootView: View {
                 showSettings = true
             }
         }
+        .onChange(of: appLock.isLocked) { _, locked in
+            if locked { showSettings = false }
+        }
         .onChange(of: scenePhase) { _, newPhase in
+            appLock.handleScenePhase(newPhase)
             if newPhase == .active {
                 refreshSettingsIfChanged()
                 GenerationTracker.shared.ensureLiveActivitiesIfNeeded()
@@ -127,6 +142,7 @@ struct RootView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
             refreshSettingsIfChanged()
+            appLock.refreshSetting()
         }
         .task(id: settings.serverURL != nil) {
             guard settings.serverURL != nil else { return }
@@ -167,6 +183,8 @@ struct RootView: View {
             GenerationTracker.shared.openChat(jobId: jobId)
         } else if host == "stop" {
             GenerationTracker.shared.onStopRequested?(jobId)
+        } else if host == "reroll" {
+            GenerationTracker.shared.onRerollRequested?(jobId)
         }
     }
 
@@ -239,6 +257,9 @@ private struct LiquidGlassSetupView: View {
 
     @State private var serverText: String = UserDefaults.standard.string(forKey: "server_url") ?? ""
     @State private var strongKeepAlive: Bool = UserDefaults.standard.object(forKey: "strong_keepalive") as? Bool ?? true
+    @State private var appLockEnabled: Bool = AppLockSettings.isLockEnabled
+    @State private var privacyBlurEnabled: Bool = AppLockSettings.isPrivacyBlurEnabled
+    @State private var hapticsEnabled: Bool = AppLockSettings.isHapticsEnabled
     @State private var notificationsAllowed: Bool?
     @State private var liveActivitiesEnabled: Bool = ActivityAuthorizationInfo().areActivitiesEnabled
     @State private var errorMessage: String?
@@ -253,6 +274,7 @@ private struct LiquidGlassSetupView: View {
                 headerView
                 serverCard
                 optionsCard
+                securityAndFeedbackCard
                 if !isInitialSetup {
                     toolsCard
                 }
@@ -410,6 +432,57 @@ private struct LiquidGlassSetupView: View {
         .liquidGlassSurface(cornerRadius: 24)
     }
 
+    private var securityAndFeedbackCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Label("보안 및 피드백", systemImage: "lock.shield")
+                .font(.headline)
+                .foregroundStyle(.white)
+
+            Toggle(isOn: $appLockEnabled) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("앱 잠금 (Face ID / Touch ID / 암호)")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(.white)
+                    Text("앱으로 돌아올 때 생체 인증 또는 기기 암호를 요구합니다.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .tint(Color(red: 0.204, green: 0.827, blue: 0.600))
+
+            Divider().overlay(Color.white.opacity(0.12))
+
+            Toggle(isOn: $privacyBlurEnabled) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("앱 전환 시 화면 가림")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(.white)
+                    Text("멀티태스킹 미리보기에서 채팅 내용이 보이지 않도록 블러 처리합니다.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .tint(Color(red: 0.204, green: 0.827, blue: 0.600))
+
+            Divider().overlay(Color.white.opacity(0.12))
+
+            Toggle(isOn: $hapticsEnabled) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("햅틱 피드백")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(.white)
+                    Text("추론→응답 전환, 완료, 실패 및 제스처 시 가벼운 진동을 제공합니다.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .tint(Color(red: 0.204, green: 0.827, blue: 0.600))
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .liquidGlassSurface(cornerRadius: 24)
+    }
+
     private var toolsCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             Label("도구", systemImage: "wrench.and.screwdriver")
@@ -512,6 +585,9 @@ private struct LiquidGlassSetupView: View {
         errorMessage = nil
         UserDefaults.standard.set(trimmed, forKey: "server_url")
         UserDefaults.standard.set(strongKeepAlive, forKey: "strong_keepalive")
+        AppLockSettings.isLockEnabled = appLockEnabled
+        AppLockSettings.isPrivacyBlurEnabled = privacyBlurEnabled
+        AppLockSettings.isHapticsEnabled = hapticsEnabled
         onSaved()
     }
 }
@@ -564,6 +640,7 @@ struct AppSettings: Equatable, Hashable {
     /// defaults posts `UserDefaults.didChangeNotification` synchronously).
     static func registerDefaults() {
         UserDefaults.standard.register(defaults: ["server_url": "", "strong_keepalive": true])
+        AppLockSettings.registerDefaults()
     }
 
     static func parseServer(_ input: String) -> URL? {

@@ -55,6 +55,23 @@ struct WebView: UIViewRepresentable {
         webView.scrollView.contentInsetAdjustmentBehavior = .never
         context.coordinator.webView = webView
         context.coordinator.attachNativeHandlers()
+
+        let leftEdge = UIScreenEdgePanGestureRecognizer(
+            target: context.coordinator,
+            action: #selector(Coordinator.handleEdgeSwipe(_:))
+        )
+        leftEdge.edges = .left
+        leftEdge.delegate = context.coordinator
+        webView.addGestureRecognizer(leftEdge)
+
+        let rightEdge = UIScreenEdgePanGestureRecognizer(
+            target: context.coordinator,
+            action: #selector(Coordinator.handleEdgeSwipe(_:))
+        )
+        rightEdge.edges = .right
+        rightEdge.delegate = context.coordinator
+        webView.addGestureRecognizer(rightEdge)
+
         DispatchQueue.main.async { context.coordinator.onLoadingChanged(true) }
         webView.load(URLRequest(url: url))
         return webView
@@ -77,7 +94,7 @@ struct WebView: UIViewRepresentable {
     // MARK: - Coordinator
 
     @MainActor
-    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, WKDownloadDelegate {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, WKDownloadDelegate, UIGestureRecognizerDelegate {
         let home: URL
         var onLoadError: (String?) -> Void
         var onLoadingChanged: (Bool) -> Void
@@ -96,9 +113,39 @@ struct WebView: UIViewRepresentable {
             GenerationTracker.shared.onStopRequested = { [weak self] jobId in
                 self?.evaluateBridgeCommand(fn: "__pocketRisuStopGeneration", arg: jobId)
             }
+            GenerationTracker.shared.onRerollRequested = { [weak self] jobId in
+                self?.evaluateBridgeCommand(fn: "__pocketRisuRerollGeneration", arg: jobId)
+            }
             GenerationTracker.shared.onOpenChatRequested = { [weak self] jobId in
                 self?.openChat(jobId)
             }
+        }
+
+        // MARK: Edge-swipe gestures (mobile drawer)
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            true
+        }
+
+        @objc func handleEdgeSwipe(_ recognizer: UIScreenEdgePanGestureRecognizer) {
+            guard recognizer.state == .ended, let view = recognizer.view else { return }
+            let translation = recognizer.translation(in: view)
+            guard abs(translation.x) >= 44, abs(translation.x) > abs(translation.y) * 1.25 else { return }
+            let direction: String?
+            if recognizer.edges == .left && translation.x > 0 {
+                direction = "right"
+            } else if recognizer.edges == .right && translation.x < 0 {
+                direction = "left"
+            } else {
+                direction = nil
+            }
+            guard let direction else { return }
+            if AppLockSettings.isHapticsEnabled {
+                let generator = UISelectionFeedbackGenerator()
+                generator.selectionChanged()
+            }
+            evaluateBridgeCommand(fn: "__pocketRisuEdgeSwipe", arg: direction)
         }
 
         private func openChat(_ jobId: String) {

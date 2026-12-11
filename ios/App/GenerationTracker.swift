@@ -4,8 +4,8 @@ import UIKit
 import UserNotifications
 
 /// Turns the page's generation events into a Live Activity (Lock Screen,
-/// Dynamic Island), keeps the app awake meanwhile, and notifies when an
-/// answer finishes while the app is in the background.
+/// Dynamic Island), keeps the app awake meanwhile, provides subtle haptics,
+/// and notifies when an answer finishes while the app is in the background.
 @MainActor
 final class GenerationTracker {
     static let shared = GenerationTracker()
@@ -27,8 +27,10 @@ final class GenerationTracker {
     private var watchdog: Timer?
     private var recoveryTask: Task<Void, Never>?
     private var stopObserver: NSObjectProtocol?
+    private var rerollObserver: NSObjectProtocol?
 
     var onStopRequested: ((String) -> Void)?
+    var onRerollRequested: ((String) -> Void)?
     var onOpenChatRequested: ((String) -> Void)?
 
     /// No event from the page for this long (it stayed frozen, or reloaded and
@@ -39,6 +41,12 @@ final class GenerationTracker {
     private let recoveryGrace: TimeInterval = 25
     /// Live Activity updates are budgeted by the system; one every ~2 s is plenty.
     private let minPushInterval: TimeInterval = 2
+    /// Keep finished (`done`/`failed`) Live Activities visible so the user can tap
+    /// Reroll / Retry from the Lock Screen or Dynamic Island.
+    private let finishedDismissalDelay: TimeInterval = 2 * 60
+    /// Hard byte cap for avatar thumbnails embedded in `GenerationAttributes`
+    /// to keep total ActivityKit payload safely under the 4 KB limit.
+    private static let maxAvatarBytes = 1800
 
     private init() {
         stopObserver = NotificationCenter.default.addObserver(
@@ -48,6 +56,14 @@ final class GenerationTracker {
         ) { [weak self] note in
             guard let jobId = note.userInfo?["jobId"] as? String, !jobId.isEmpty else { return }
             MainActor.assumeIsolated { self?.onStopRequested?(jobId) }
+        }
+        rerollObserver = NotificationCenter.default.addObserver(
+            forName: .pocketRisuRerollRequested,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            guard let jobId = note.userInfo?["jobId"] as? String, !jobId.isEmpty else { return }
+            MainActor.assumeIsolated { self?.onRerollRequested?(jobId) }
         }
     }
 
@@ -61,14 +77,22 @@ final class GenerationTracker {
             start(jobId: jobId,
                   title: body["title"] as? String ?? "",
                   model: body["model"] as? String ?? "",
-                  stage: body["stage"] as? Int ?? 0)
+                  stage: Self.intValue(body["stage"]) ?? 0,
+                  avatarBase64: body["avatar"] as? String)
         case "progress":
             progress(jobId: jobId,
-                     chars: body["chars"] as? Int ?? 0,
+                     chars: Self.intValue(body["chars"]) ?? 0,
                      preview: body["preview"] as? String ?? "",
                      thinking: body["thinking"] as? Bool ?? false,
                      extras: body["extras"] as? Bool ?? false,
-                     stage: body["stage"] as? Int ?? 0)
+                     stage: Self.intValue(body["stage"]) ?? 0,
+                     explicitPhase: body["phase"] as? String,
+                     liveModel: body["model"] as? String,
+                     thoughtChars: Self.intValue(body["thoughtChars"]),
+                     countUnit: body["countUnit"] as? String,
+                     speed: Self.intValue(body["speed"]),
+                     toolName: body["toolName"] as? String,
+                     retryInfo: body["retryInfo"] as? String)
         case "end":
             let phase: GenerationAttributes.ContentState.Phase
             switch body["status"] as? String {
@@ -77,8 +101,10 @@ final class GenerationTracker {
             default: phase = .failed
             }
             finish(jobId: jobId, phase: phase,
-                   chars: body["chars"] as? Int,
-                   preview: body["preview"] as? String)
+                   chars: Self.intValue(body["chars"]),
+                   preview: body["preview"] as? String,
+                   thoughtChars: Self.intValue(body["thoughtChars"]),
+                   countUnit: body["countUnit"] as? String)
         default:
             break
         }
@@ -150,13 +176,20 @@ final class GenerationTracker {
         onOpenChatRequested?(jobId)
     }
 
-    // MARK: -
+    // MARK: - Lifecycle
 
-    private func start(jobId: String, title: String, model: String, stage: Int = 0) {
+    private func start(jobId: String, title: String, model: String, stage: Int = 0, avatarBase64: String? = nil) {
         if var existing = tracked[jobId] {
             guard existing.recovering else { return }
             existing.recovering = false
-            existing.state.phase = Self.phaseFor(stage: stage, chars: existing.state.chars, thinking: false, extras: false)
+            existing.state.phase = Self.phaseFor(
+                explicitPhase: nil,
+                stage: stage,
+                chars: existing.state.chars,
+                thinking: false,
+                extras: false
+            )
+            existing.state.retryInfo = ""
             existing.lastEvent = Date()
             tracked[jobId] = existing
             push(jobId)
@@ -166,12 +199,22 @@ final class GenerationTracker {
             }
             return
         }
-        let initialPhase = Self.phaseFor(stage: stage, chars: 0, thinking: false, extras: false)
-        let state = GenerationAttributes.ContentState(phase: initialPhase, chars: 0, charsPerSec: nil, preview: "", endedAt: nil)
-        let attributes = GenerationAttributes(jobId: jobId,
-                                              title: title,
-                                              model: model.isEmpty ? "PocketRisu" : model,
-                                              startedAt: Date())
+        let initialPhase = Self.phaseFor(explicitPhase: nil, stage: stage, chars: 0, thinking: false, extras: false)
+        let state = GenerationAttributes.ContentState(
+            phase: initialPhase,
+            chars: 0,
+            charsPerSec: nil,
+            preview: "",
+            endedAt: nil
+        )
+        let avatarData = Self.sanitizeAvatar(avatarBase64)
+        let attributes = GenerationAttributes(
+            jobId: jobId,
+            title: String(title.prefix(48)),
+            model: model.isEmpty ? "PocketRisu" : String(model.prefix(48)),
+            startedAt: Date(),
+            avatarData: avatarData
+        )
         var activity: Activity<GenerationAttributes>?
         if ActivityAuthorizationInfo().areActivitiesEnabled {
             do {
@@ -187,39 +230,114 @@ final class GenerationTracker {
         startWatchdog()
     }
 
-    private func progress(jobId: String, chars: Int, preview: String, thinking: Bool, extras: Bool, stage: Int = 0) {
+    private func progress(
+        jobId: String,
+        chars: Int,
+        preview: String,
+        thinking: Bool,
+        extras: Bool,
+        stage: Int = 0,
+        explicitPhase: String? = nil,
+        liveModel: String? = nil,
+        thoughtChars: Int? = nil,
+        countUnit: String? = nil,
+        speed: Int? = nil,
+        toolName: String? = nil,
+        retryInfo: String? = nil
+    ) {
         guard var t = tracked[jobId] else { return }
         let now = Date()
         let wasRecovering = t.recovering
         t.recovering = false
         t.lastEvent = now
-        if chars > 0 && t.firstTextAt == nil { t.firstTextAt = now }
-        t.state.chars = chars
+
+        let safeChars = max(0, chars)
+        if safeChars > 0 && t.firstTextAt == nil { t.firstTextAt = now }
+        t.state.chars = safeChars
         t.state.preview = Self.clip(preview)
+
+        if let thoughtChars, thoughtChars >= 0 {
+            t.state.thoughtChars = max(t.state.thoughtChars, thoughtChars)
+        }
+        if let countUnit, (countUnit == "tokens" || countUnit == "chars") {
+            t.state.countUnit = countUnit
+        }
+        if let liveModel, !liveModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            t.state.liveModel = String(liveModel.trimmingCharacters(in: .whitespacesAndNewlines).prefix(48))
+        }
+        if let speed, speed > 0 {
+            t.state.speed = speed
+        } else if speed == 0 {
+            t.state.speed = nil
+        }
+
         let previousPhase = t.state.phase
-        let phase = Self.phaseFor(stage: stage, chars: chars, thinking: thinking, extras: extras)
+        let previousToolName = t.state.toolName
+        let previousRetryInfo = t.state.retryInfo
+        let phase = Self.phaseFor(
+            explicitPhase: explicitPhase,
+            stage: stage,
+            chars: safeChars,
+            thinking: thinking,
+            extras: extras
+        )
         t.state.phase = phase
+
+        if phase == .tool {
+            let trimmedTool = (toolName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            t.state.toolName = String(trimmedTool.prefix(48))
+        } else {
+            t.state.toolName = ""
+        }
+
+        if phase == .reconnecting {
+            let trimmedRetry = (retryInfo ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            t.state.retryInfo = String(trimmedRetry.prefix(32))
+        } else {
+            t.state.retryInfo = ""
+        }
+
         if phase == .writing, let first = t.firstTextAt {
             let elapsed = now.timeIntervalSince(first)
             if elapsed >= 1.5 {
-                let cps = Int(Double(chars) / elapsed)
+                let cps = Int(Double(safeChars) / elapsed)
                 t.state.charsPerSec = cps > 0 ? cps : nil
             }
         } else {
             t.state.charsPerSec = nil
         }
+
         tracked[jobId] = t
         if wasRecovering && !tracked.values.contains(where: \.recovering) {
             recoveryTask?.cancel()
             recoveryTask = nil
         }
+
         let phaseChanged = phase != previousPhase
+        if phaseChanged {
+            triggerTransitionHaptic(from: previousPhase, to: phase)
+        }
+
+        let metadataChanged = (phase == .tool && t.state.toolName != previousToolName)
+            || (phase == .reconnecting && t.state.retryInfo != previousRetryInfo)
         let briefMemoryExit = previousPhase == .memory && phase == .preparing
-        schedulePush(jobId, immediate: phaseChanged && !briefMemoryExit,
+        schedulePush(jobId, immediate: (phaseChanged && !briefMemoryExit) || metadataChanged,
                      coalesceDelay: briefMemoryExit ? 0.15 : nil)
     }
 
-    private static func phaseFor(stage: Int, chars: Int, thinking: Bool, extras: Bool) -> GenerationAttributes.ContentState.Phase {
+    private static func phaseFor(
+        explicitPhase: String?,
+        stage: Int,
+        chars: Int,
+        thinking: Bool,
+        extras: Bool
+    ) -> GenerationAttributes.ContentState.Phase {
+        if let raw = explicitPhase?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           !raw.isEmpty,
+           let parsed = GenerationAttributes.ContentState.Phase(rawValue: raw),
+           !parsed.isTerminal {
+            return parsed
+        }
         if extras || stage == 4 { return .extras }
         if chars > 0 { return .writing }
         if thinking { return .thinking }
@@ -229,15 +347,33 @@ final class GenerationTracker {
         return .waiting
     }
 
-    private func finish(jobId: String, phase: GenerationAttributes.ContentState.Phase, chars: Int?, preview: String?) {
+    private func finish(
+        jobId: String,
+        phase: GenerationAttributes.ContentState.Phase,
+        chars: Int?,
+        preview: String?,
+        thoughtChars: Int? = nil,
+        countUnit: String? = nil
+    ) {
         guard var t = tracked[jobId] else { return }
         t.state.phase = phase
-        if let chars { t.state.chars = chars }
+        if let chars { t.state.chars = max(0, chars) }
         if let preview { t.state.preview = Self.clip(preview) }
+        if let thoughtChars, thoughtChars >= 0 {
+            t.state.thoughtChars = max(t.state.thoughtChars, thoughtChars)
+        }
+        if let countUnit, (countUnit == "tokens" || countUnit == "chars") {
+            t.state.countUnit = countUnit
+        }
+        t.state.toolName = ""
+        t.state.retryInfo = ""
         t.state.endedAt = Date()
         tracked[jobId] = t
-        if UIApplication.shared.applicationState != .active {
-            notify(phase: phase, attributes: t.attributes, chars: t.state.chars, preview: t.state.preview)
+
+        if UIApplication.shared.applicationState == .active {
+            triggerCompletionHaptic(for: phase)
+        } else {
+            notify(phase: phase, attributes: t.attributes, state: t.state)
         }
         end(jobId: jobId, finalState: t.state)
     }
@@ -253,10 +389,10 @@ final class GenerationTracker {
                 s.endedAt = Date()
                 return s
             }()
-            // A finished answer stays on the Lock Screen for a while; a stop
-            // or a lost page goes away at once.
-            let policy: ActivityUIDismissalPolicy = state.phase == .done || state.phase == .failed
-                ? .after(Date().addingTimeInterval(15 * 60))
+            // Keep done/failed Live Activities visible briefly so the user can tap
+            // Reroll / Retry directly from Lock Screen or Dynamic Island.
+            let policy: ActivityUIDismissalPolicy = (state.phase == .done || state.phase == .failed)
+                ? .after(Date().addingTimeInterval(finishedDismissalDelay))
                 : .immediate
             Task {
                 _ = await previousUpdate?.value
@@ -274,6 +410,45 @@ final class GenerationTracker {
             recoveryTask = nil
         }
     }
+
+    // MARK: - Haptics
+
+    private var hapticsAllowed: Bool {
+        guard UIApplication.shared.applicationState == .active else { return false }
+        return UserDefaults.standard.object(forKey: "haptics_enabled") as? Bool ?? true
+    }
+
+    private func triggerTransitionHaptic(
+        from previous: GenerationAttributes.ContentState.Phase,
+        to next: GenerationAttributes.ContentState.Phase
+    ) {
+        guard hapticsAllowed else { return }
+        if (previous == .thinking || previous == .tool) && next == .writing {
+            let generator = UIImpactFeedbackGenerator(style: .light)
+            generator.prepare()
+            generator.impactOccurred()
+        } else if next == .tool {
+            let generator = UIImpactFeedbackGenerator(style: .soft)
+            generator.prepare()
+            generator.impactOccurred()
+        }
+    }
+
+    private func triggerCompletionHaptic(for phase: GenerationAttributes.ContentState.Phase) {
+        guard hapticsAllowed else { return }
+        let generator = UINotificationFeedbackGenerator()
+        generator.prepare()
+        switch phase {
+        case .done:
+            generator.notificationOccurred(.success)
+        case .failed:
+            generator.notificationOccurred(.error)
+        default:
+            break
+        }
+    }
+
+    // MARK: - Live Activity Push & Watchdog
 
     private func schedulePush(_ jobId: String, immediate: Bool = false, coalesceDelay: TimeInterval? = nil) {
         guard let t = tracked[jobId], t.activity != nil else { return }
@@ -330,7 +505,13 @@ final class GenerationTracker {
         }
     }
 
-    private func notify(phase: GenerationAttributes.ContentState.Phase, attributes: GenerationAttributes?, chars: Int, preview: String) {
+    // MARK: - Background Notification
+
+    private func notify(
+        phase: GenerationAttributes.ContentState.Phase,
+        attributes: GenerationAttributes?,
+        state: GenerationAttributes.ContentState
+    ) {
         let content = UNMutableNotificationContent()
         let statusLabel: String
         switch phase {
@@ -341,10 +522,11 @@ final class GenerationTracker {
         let charTitle = attributes?.title ?? ""
         content.title = charTitle.isEmpty ? statusLabel : "\(charTitle) · \(statusLabel)"
         var subParts: [String] = []
-        if let model = attributes?.model, !model.isEmpty { subParts.append(model) }
-        if chars > 0 { subParts.append("\(chars.formatted())자") }
+        let model = !state.liveModel.isEmpty ? state.liveModel : (attributes?.model ?? "")
+        if !model.isEmpty { subParts.append(model) }
+        if state.chars > 0 { subParts.append("\(state.chars.formatted())\(state.unitSuffix)") }
         content.subtitle = subParts.joined(separator: " · ")
-        let tail = Self.flatten(preview)
+        let tail = Self.flatten(state.preview)
         content.body = tail.isEmpty ? "탭해서 확인하세요." : String(tail.suffix(160))
         content.sound = .default
         if let jobId = attributes?.jobId, !jobId.isEmpty {
@@ -354,13 +536,61 @@ final class GenerationTracker {
         UNUserNotificationCenter.current().add(request)
     }
 
+    // MARK: - Payload Sanitizers
+
+    private static func intValue(_ raw: Any?) -> Int? {
+        if let i = raw as? Int { return i }
+        if let d = raw as? Double, d.isFinite { return Int(d.rounded()) }
+        if let n = raw as? NSNumber { return n.intValue }
+        return nil
+    }
+
+    /// Decodes a base64 (or data-URL) avatar thumbnail and enforces the ≤ 1800 byte
+    /// budget so ActivityKit never rejects the Live Activity payload.
+    private static func sanitizeAvatar(_ raw: String?) -> Data? {
+        guard let raw, !raw.isEmpty else { return nil }
+        let cleaned: String
+        if let comma = raw.firstIndex(of: ","), raw[..<comma].lowercased().hasPrefix("data:") {
+            cleaned = String(raw[raw.index(after: comma)...])
+        } else {
+            cleaned = raw
+        }
+        guard let decoded = Data(base64Encoded: cleaned, options: .ignoreUnknownCharacters),
+              !decoded.isEmpty,
+              let image = UIImage(data: decoded) else {
+            return nil
+        }
+        if decoded.count <= maxAvatarBytes {
+            return decoded
+        }
+        // Re-encode to 48×48 JPEG at descending quality until it fits the budget.
+        let targetSize = CGSize(width: 48, height: 48)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
+        let resized = renderer.image { _ in
+            image.draw(in: CGRect(origin: .zero, size: targetSize))
+        }
+        for quality in [CGFloat(0.6), 0.45, 0.3, 0.18] {
+            if let jpeg = resized.jpegData(compressionQuality: quality), jpeg.count <= maxAvatarBytes {
+                return jpeg
+            }
+        }
+        return nil
+    }
+
     /// Keeps the Live Activity payload well under the 4 KB limit.
     private static func clip(_ s: String) -> String {
-        String(s.suffix(200))
+        String(s.suffix(180))
     }
 
     private static func flatten(_ s: String) -> String {
         s.replacingOccurrences(of: "\\s*\\n\\s*", with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
+}
+
+private extension GenerationAttributes.ContentState.Phase {
+    var isTerminal: Bool { self == .done || self == .failed || self == .stopped }
 }

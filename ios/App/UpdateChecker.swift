@@ -19,8 +19,8 @@ enum UpdateChecker {
         case failed
     }
 
-    private static let latestAPI = URL(string: "https://api.github.com/repos/I-need-to-lose-weight/PocketRisu-App/releases/latest")!
-    private static let releasesPage = URL(string: "https://github.com/I-need-to-lose-weight/PocketRisu-App/releases/latest")!
+    private static let latestAPI = URL(string: "https://api.github.com/repos/Sallos725/PocketRisu-App/releases/latest")!
+    private static let releasesPage = URL(string: "https://github.com/Sallos725/PocketRisu-App/releases/latest")!
     private static let resumeCooldown: TimeInterval = 30 * 60
     private static let lastCheckKey = "update_last_check_ts"
     private static let skippedTagKey = "update_skipped_tag"

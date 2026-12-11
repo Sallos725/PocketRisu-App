@@ -42,6 +42,8 @@
 	<true/>
 	<key>NSCameraUsageDescription</key>
 	<string>채팅에 사진을 첨부합니다.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>앱 잠금 해제에 Face ID를 사용합니다.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>음성 입력에 사용합니다.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
