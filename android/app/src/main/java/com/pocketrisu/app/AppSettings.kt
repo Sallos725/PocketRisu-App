@@ -4,21 +4,41 @@ import android.content.Context
 import android.net.Uri
 
 /** Values set in 설정 (SettingsActivity). */
-data class AppSettings(val serverUrl: Uri?, val strongKeepAlive: Boolean) {
+data class AppSettings(
+    val serverUrl: Uri?,
+    val strongKeepAlive: Boolean,
+    val hapticsEnabled: Boolean = true,
+) {
+    /** True when changes require recreating the WebView (server URL or keep-alive script flag). */
+    fun requiresWebViewReload(other: AppSettings?): Boolean =
+        other == null || serverUrl != other.serverUrl || strongKeepAlive != other.strongKeepAlive
+
     companion object {
         const val DEFAULT_SERVER = ""
         private const val PREFS = "settings"
         const val KEY_SERVER = "server_url"
         const val KEY_STRONG = "strong_keepalive"
+        const val KEY_HAPTICS = "haptics_enabled"
 
         fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
         fun rawServer(context: Context): String =
             prefs(context).getString(KEY_SERVER, DEFAULT_SERVER) ?: DEFAULT_SERVER
 
+        fun isHapticsEnabled(context: Context): Boolean =
+            prefs(context).getBoolean(KEY_HAPTICS, true)
+
+        fun setHapticsEnabled(context: Context, enabled: Boolean) {
+            prefs(context).edit().putBoolean(KEY_HAPTICS, enabled).apply()
+        }
+
         fun load(context: Context): AppSettings {
             val p = prefs(context)
-            return AppSettings(parseServer(rawServer(context)), p.getBoolean(KEY_STRONG, true))
+            return AppSettings(
+                parseServer(rawServer(context)),
+                p.getBoolean(KEY_STRONG, true),
+                p.getBoolean(KEY_HAPTICS, true),
+            )
         }
 
         /** "risu.example.com" → https://risu.example.com; null when empty or invalid. */

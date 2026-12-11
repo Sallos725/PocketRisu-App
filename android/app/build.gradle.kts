@@ -18,8 +18,8 @@ android {
         applicationId = "com.pocketrisu.app"
         minSdk = 29
         targetSdk = 36
-        versionCode = 5
-        versionName = "1.0.5"
+        versionCode = 7
+        versionName = "2.0.0"
     }
 
     buildFeatures {

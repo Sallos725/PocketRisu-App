@@ -157,6 +157,7 @@ class MainActivity : ComponentActivity() {
 
         GenerationTracker.onRunningChanged = { running -> applyRendererPriority(running) }
         GenerationTracker.onStopRequested = { jobId -> stopJobInPage(jobId) }
+        GenerationTracker.onRerollRequested = { jobId -> rerollJobInPage(jobId) }
         pendingOpenJobId = intent?.getStringExtra(GenerationTracker.EXTRA_OPEN_JOB_ID)
 
         if (Build.VERSION.SDK_INT >= 33 &&
@@ -193,10 +194,13 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         AppLock.applySecureFlag(this)
         UpdateChecker.resumePendingInstallIfPermitted(this)
-        // Back from 설정 with a new address or option: stop old jobs and start the page over.
-        if (AppSettings.load(this) != settings) {
+        // Back from 설정 with a new address or keep-alive option: stop old jobs and start the page over.
+        val latestSettings = AppSettings.load(this)
+        if (latestSettings.requiresWebViewReload(settings)) {
             GenerationTracker.pageWasLost(allowRecovery = false)
             showPage()
+        } else {
+            settings = latestSettings
         }
         if (skipNextLock) {
             skipNextLock = false
@@ -226,6 +230,7 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         GenerationTracker.onRunningChanged = null
         GenerationTracker.onStopRequested = null
+        GenerationTracker.onRerollRequested = null
         closePopup()
         dismissLockOverlay()
         downloads.shutdown()
@@ -603,6 +608,13 @@ class MainActivity : ComponentActivity() {
     private fun stopJobInPage(jobId: String) {
         webView?.evaluateJavascript(
             "window.__pocketRisuStopGeneration && window.__pocketRisuStopGeneration(${JSONObject.quote(jobId)})",
+            null,
+        )
+    }
+
+    private fun rerollJobInPage(jobId: String) {
+        webView?.evaluateJavascript(
+            "window.__pocketRisuRerollGeneration && window.__pocketRisuRerollGeneration(${JSONObject.quote(jobId)})",
             null,
         )
     }

@@ -22,10 +22,17 @@ class GenerationService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP_JOB) {
-            val jobId = intent.getStringExtra(EXTRA_JOB_ID)
-            if (!jobId.isNullOrEmpty()) GenerationTracker.requestStop(jobId)
-            return START_NOT_STICKY
+        when (intent?.action) {
+            ACTION_STOP_JOB -> {
+                val jobId = intent.getStringExtra(EXTRA_JOB_ID)
+                if (!jobId.isNullOrEmpty()) GenerationTracker.requestStop(jobId)
+                return START_NOT_STICKY
+            }
+            ACTION_REROLL_JOB -> {
+                val jobId = intent.getStringExtra(EXTRA_JOB_ID)
+                if (!jobId.isNullOrEmpty()) GenerationTracker.requestReroll(jobId)
+                return START_NOT_STICKY
+            }
         }
         lastStartId = startId
         val fg = GenerationTracker.attach(this)
@@ -86,6 +93,7 @@ class GenerationService : Service() {
 
     companion object {
         const val ACTION_STOP_JOB = "com.pocketrisu.app.STOP_JOB"
+        const val ACTION_REROLL_JOB = "com.pocketrisu.app.REROLL_JOB"
         const val EXTRA_JOB_ID = "job_id"
         private const val PLACEHOLDER_ID = 999
         private const val WAKE_LOCK_TIMEOUT_MS = 30 * 60 * 1000L

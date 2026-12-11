@@ -38,8 +38,8 @@ object UpdateChecker {
     )
 
     private const val TAG = "UpdateChecker"
-    private const val LATEST_API = "https://api.github.com/repos/I-need-to-lose-weight/PocketRisu-App/releases/latest"
-    private const val RELEASES_PAGE = "https://github.com/I-need-to-lose-weight/PocketRisu-App/releases/latest"
+    private const val LATEST_API = "https://api.github.com/repos/Sallos725/PocketRisu-App/releases/latest"
+    private const val RELEASES_PAGE = "https://github.com/Sallos725/PocketRisu-App/releases/latest"
     private const val RESUME_COOLDOWN_MS = 30L * 60 * 1000
     private const val KEY_LAST_CHECK = "update_last_check_ms"
     private const val KEY_SKIPPED_TAG = "update_skipped_tag"

@@ -292,7 +292,7 @@
     });
   })();
 
-  // ---- generations the page announces ----
+  // ---- generations the page announces (Bridge Protocol v2) ----
   const announced = new Set();
   window.addEventListener('pocketrisu:generation', (event) => {
     const d = event.detail;
@@ -300,12 +300,42 @@
     const jobId = 'chat:' + d.id;
     if (d.type === 'start') {
       announced.add(d.id);
-      post({ type: 'start', jobId, model: d.model || '', title: d.title || '', stage: d.stage || 0 });
+      post({
+        type: 'start',
+        jobId,
+        model: typeof d.model === 'string' ? d.model : '',
+        title: typeof d.title === 'string' ? d.title : '',
+        stage: Number(d.stage) || 0,
+        avatar: typeof d.avatar === 'string' ? d.avatar : '',
+      });
     } else if (d.type === 'progress') {
-      post({ type: 'progress', jobId, chars: d.chars || 0, preview: d.preview || '', thinking: !!d.thinking, extras: !!d.extras, stage: d.stage || 0 });
+      post({
+        type: 'progress',
+        jobId,
+        chars: Number(d.chars) || 0,
+        preview: typeof d.preview === 'string' ? d.preview : '',
+        thinking: !!d.thinking,
+        extras: !!d.extras,
+        stage: Number(d.stage) || 0,
+        phase: typeof d.phase === 'string' ? d.phase : '',
+        model: typeof d.model === 'string' ? d.model : '',
+        thoughtChars: Number(d.thoughtChars) || 0,
+        countUnit: typeof d.countUnit === 'string' ? d.countUnit : '',
+        speed: typeof d.speed === 'number' && Number.isFinite(d.speed) ? d.speed : null,
+        toolName: typeof d.toolName === 'string' ? d.toolName : '',
+        retryInfo: typeof d.retryInfo === 'string' ? d.retryInfo : '',
+      });
     } else if (d.type === 'end') {
       announced.delete(d.id);
-      post({ type: 'end', jobId, status: d.status, chars: d.chars || 0, preview: d.preview || '' });
+      post({
+        type: 'end',
+        jobId,
+        status: d.status,
+        chars: Number(d.chars) || 0,
+        preview: typeof d.preview === 'string' ? d.preview : '',
+        thoughtChars: Number(d.thoughtChars) || 0,
+        countUnit: typeof d.countUnit === 'string' ? d.countUnit : '',
+      });
     }
     keepAlive.update();
   });
@@ -385,9 +415,11 @@
   // ---- Tier 3: Stock PocketRisu DOM observer fallback ----
   // Detects generations when the server does not emit `pocketrisu:generation`
   // and the request does not use `/api/model-jobs` (e.g. plugin providers).
+  // Also reads Provider Manager's `#yumi-flotting-window` and
+  // `<details data-pm-thinking="v1">` so thinking/tool/writing work on stock servers.
   const domWatch = (() => {
     let seq = 0;
-    let active = null; // { jobId, baseIdx, baseText, lastChars, lastStage, lastThinking, aborted, endTimer, pollTimer }
+    let active = null; // { jobId, baseIdx, baseText, lastSig, lastThoughtChars, aborted, endTimer, pollTimer }
 
     const findSpinner = () => document.querySelector('button[aria-labelledby="cancel"] .loadmove');
     const stageOf = (el) => {
@@ -397,9 +429,91 @@
     };
     const currentStage = () => stageOf(findSpinner());
 
+    const readProviderManager = () => {
+      try {
+        const el = document.getElementById('yumi-flotting-window');
+        if (!el) return null;
+        const style = window.getComputedStyle(el);
+        if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) return null;
+        const raw = (el.innerText || el.textContent || '').trim();
+        if (!raw) return null;
+
+        let phase = '';
+        let retryInfo = '';
+        let toolName = '';
+        let speed = null;
+        let countUnit = '';
+        let thoughtChars = 0;
+        let pmChars = 0;
+        let model = '';
+
+        const retryMatch = /(?:재시도(?:\s*중)?|retrying?)\s*(?:\(?\s*(\d+\s*\/\s*\d+)\s*\)?)?/i.exec(raw);
+        if (retryMatch) {
+          retryInfo = retryMatch[1] ? ('재시도 ' + retryMatch[1].replace(/\s+/g, '')) : '재시도중';
+        }
+
+        if (/도구\s*호출|툴\s*호출|tool\s*call/i.test(raw)) {
+          phase = 'tool';
+          const tm = /(?:도구\s*호출|툴\s*호출|도구|tool\s*call|tool)\s*[:：(\[]\s*([^\n)\],|·•]+)/i.exec(raw);
+          if (tm && tm[1]) toolName = tm[1].trim().slice(0, 48);
+        } else if (/재접속(?:\s*중)?|재연결(?:\s*중)?|reconnect/i.test(raw)) {
+          phase = 'reconnecting';
+        } else if (retryMatch) {
+          phase = 'reconnecting';
+        } else if (/추론\s*중|생각\s*중|thinking|reasoning/i.test(raw)) {
+          phase = 'thinking';
+        } else if (/출력\s*중|응답\s*중|생성\s*중|writing|streaming/i.test(raw)) {
+          phase = 'writing';
+        } else if (/대기\s*중|요청\s*중|연결\s*중|waiting|connecting/i.test(raw)) {
+          phase = 'waiting';
+        }
+
+        const speedMatch = /([\d,]+(?:\.\d+)?)\s*(t\/s|tok\/s|tokens?\/s|tps|자\/초|c\/s|cps|chars?\/s)/i.exec(raw);
+        if (speedMatch) {
+          const v = parseFloat(speedMatch[1].replace(/,/g, ''));
+          if (Number.isFinite(v) && v > 0) speed = Math.round(v);
+          countUnit = /자|c\/s|cps|char/i.test(speedMatch[2]) ? 'chars' : 'tokens';
+        }
+
+        const withoutSpeed = raw.replace(/[\d,]+(?:\.\d+)?\s*(?:t\/s|tok\/s|tokens?\/s|tps|자\/초|c\/s|cps|chars?\/s)/gi, ' ');
+        const countMatch = /([\d,]+(?:\.\d+)?)\s*(k)?\s*(t|tok|tokens?|토큰|자|chars?)(?![\w/])/i.exec(withoutSpeed);
+        if (countMatch) {
+          let n = parseFloat(countMatch[1].replace(/,/g, ''));
+          if (countMatch[2]) n *= 1000;
+          if (Number.isFinite(n) && n >= 0) {
+            const count = Math.round(n);
+            const u = /자|char/i.test(countMatch[3]) ? 'chars' : 'tokens';
+            if (!countUnit) countUnit = u;
+            if (phase === 'thinking') thoughtChars = count;
+            else if (phase === 'writing') pmChars = count;
+          }
+        }
+
+        const modelEl = el.querySelector('[data-pm-model], [data-model], .pm-model, .model-name');
+        if (modelEl) {
+          model = (modelEl.textContent || '').trim().slice(0, 48);
+        } else {
+          const lines = raw.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+          for (const line of lines) {
+            if (line.length < 2 || line.length > 48) continue;
+            if (/추론|출력|응답|생성|도구|툴|재접속|재연결|재시도|대기|요청|연결|t\/s|tok\/s|자\/초/i.test(line)) continue;
+            if (/^[\d:.,\s%s초ms]+$/i.test(line)) continue;
+            if (/[A-Za-z]/.test(line)) {
+              model = line;
+              break;
+            }
+          }
+        }
+
+        return { phase, retryInfo, toolName, speed, countUnit, thoughtChars, pmChars, model };
+      } catch (e) {
+        return null;
+      }
+    };
+
     const readNewestChat = () => {
       const nodes = document.querySelectorAll('.risu-chat');
-      if (!nodes.length) return { idx: -1, text: '', name: '', hasThoughts: false, hasError: false };
+      if (!nodes.length) return { idx: -1, text: '', name: '', hasThoughts: false, thoughtLen: 0, hasError: false };
       let best = nodes[nodes.length - 1];
       let bestIdx = -1;
       for (const el of nodes) {
@@ -409,7 +523,17 @@
       }
       const hasError = !!best.querySelector('.risu-error, .x-risu-risu-error');
       const bodyEl = best.querySelector('.chattext') || best;
-      const hasThoughts = !!bodyEl.querySelector('details');
+      const pmThinkingEl = bodyEl.querySelector('details[data-pm-thinking="v1"], details[data-pm-thinking]');
+      const thoughtEl = pmThinkingEl || bodyEl.querySelector('details');
+      const hasThoughts = !!thoughtEl;
+      let thoughtLen = 0;
+      if (thoughtEl) {
+        try {
+          const tClone = thoughtEl.cloneNode(true);
+          tClone.querySelectorAll('summary, script, style').forEach((n) => n.remove());
+          thoughtLen = (tClone.textContent || '').replace(/\s+/g, ' ').trim().length;
+        } catch (e) {}
+      }
       let text = '';
       try {
         const clone = bodyEl.cloneNode(true);
@@ -419,7 +543,36 @@
       let name = '';
       const nameEl = best.querySelector('span.text-lg, span.text-xl');
       if (nameEl) name = (nameEl.textContent || '').trim();
-      return { idx: bestIdx, text, name, hasThoughts, hasError };
+      return { idx: bestIdx, text, name, hasThoughts, thoughtLen, hasError };
+    };
+
+    const readCharacterAvatar = () => {
+      try {
+        const nodes = document.querySelectorAll('.risu-chat');
+        let img = null;
+        for (let i = nodes.length - 1; i >= 0; i--) {
+          const el = nodes[i];
+          if (el.querySelector('.justify-end')) continue;
+          const cand = el.querySelector('img');
+          if (cand && cand.complete && cand.naturalWidth > 0) { img = cand; break; }
+        }
+        if (!img) return '';
+        const canvas = document.createElement('canvas');
+        canvas.width = 48;
+        canvas.height = 48;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return '';
+        const sw = img.naturalWidth, sh = img.naturalHeight;
+        const side = Math.min(sw, sh);
+        const sx = (sw - side) / 2, sy = (sh - side) / 2;
+        ctx.drawImage(img, sx, sy, side, side, 0, 0, 48, 48);
+        for (const q of [0.65, 0.45, 0.3]) {
+          const dataUrl = canvas.toDataURL('image/jpeg', q);
+          const b64 = dataUrl.replace(/^data:image\/jpeg;base64,/, '');
+          if (b64.length <= 2400) return b64;
+        }
+      } catch (e) {}
+      return '';
     };
 
     const readCharacterTitle = () => {
@@ -440,23 +593,57 @@
       const spinner = findSpinner();
       const rawStage = stageOf(spinner);
       const latest = readNewestChat();
+      const pm = readProviderManager();
       const isNewMsg = latest.idx > active.baseIdx || (latest.idx === active.baseIdx && latest.text !== active.baseText);
       const text = isNewMsg ? latest.text : '';
-      const thinking = isNewMsg && latest.hasThoughts && text.length === 0;
       const extras = rawStage === 4;
-      const stage = extras ? 4 : ((text.length > 0 || thinking) && rawStage < 3 ? 3 : rawStage);
-      if (!force && text.length === active.lastChars && stage === active.lastStage && thinking === active.lastThinking) return;
-      active.lastChars = text.length;
-      active.lastStage = stage;
-      active.lastThinking = thinking;
+
+      const model = (pm && pm.model) || '';
+      const toolName = (pm && pm.toolName) || '';
+      const retryInfo = (pm && pm.retryInfo) || '';
+      const countUnit = (pm && pm.countUnit) || 'chars';
+      const speed = (pm && pm.speed) || null;
+      const thoughtChars = (pm && pm.thoughtChars > 0)
+        ? pm.thoughtChars
+        : (isNewMsg && latest.thoughtLen > 0 ? latest.thoughtLen : active.lastThoughtChars);
+      const chars = (pm && pm.phase === 'writing' && pm.pmChars > 0 && countUnit === 'tokens')
+        ? pm.pmChars
+        : Math.max(text.length, (pm && pm.phase === 'writing' ? pm.pmChars : 0));
+
+      let phase = '';
+      if (extras) phase = 'extras';
+      else if (pm && pm.phase) phase = pm.phase;
+      else if (text.length > 0) phase = 'writing';
+      else if (isNewMsg && latest.hasThoughts) phase = 'thinking';
+      else if (rawStage === 2) phase = 'memory';
+      else if (rawStage === 1) phase = 'preparing';
+      else if (rawStage === 3) phase = 'waiting';
+
+      const thinking = phase === 'thinking';
+      const stage = extras
+        ? 4
+        : ((chars > 0 || thinking || phase === 'tool' || phase === 'writing') && rawStage < 3 ? 3 : rawStage);
+
+      const sig = [chars, stage, phase, thinking, extras, thoughtChars, countUnit, speed || 0, toolName, retryInfo, model].join('|');
+      if (!force && sig === active.lastSig) return;
+      active.lastSig = sig;
+      active.lastThoughtChars = thoughtChars;
+      active.lastCountUnit = countUnit;
       post({
         type: 'progress',
         jobId: active.jobId,
-        chars: text.length,
+        chars,
         preview: text.slice(-TAIL),
         thinking,
         extras,
         stage,
+        phase,
+        model,
+        thoughtChars,
+        countUnit,
+        speed,
+        toolName,
+        retryInfo,
       });
     };
 
@@ -467,13 +654,14 @@
       if (cur.endTimer) clearTimeout(cur.endTimer);
       if (cur.pollTimer) clearInterval(cur.pollTimer);
       if (cancelledByUpgrade) {
-        post({ type: 'end', jobId: cur.jobId, status: 'stopped', chars: 0, preview: '' });
+        post({ type: 'end', jobId: cur.jobId, status: 'stopped', chars: 0, preview: '', thoughtChars: 0 });
       } else {
         const latest = readNewestChat();
         const isNewMsg = latest.idx > cur.baseIdx || (latest.idx === cur.baseIdx && latest.text !== cur.baseText);
         const text = isNewMsg ? latest.text : '';
+        const thoughtChars = Math.max(cur.lastThoughtChars || 0, isNewMsg ? latest.thoughtLen : 0);
         const status = cur.aborted ? 'stopped' : (isNewMsg && latest.hasError ? 'failed' : 'done');
-        post({ type: 'end', jobId: cur.jobId, status, chars: text.length, preview: text.slice(-TAIL) });
+        post({ type: 'end', jobId: cur.jobId, status, chars: text.length, preview: text.slice(-TAIL), thoughtChars, countUnit: cur.lastCountUnit || 'chars' });
       }
       keepAlive.update();
     };
@@ -484,7 +672,9 @@
         return;
       }
       const spinner = findSpinner();
-      if (spinner) {
+      const pm = readProviderManager();
+      const pmActive = !!(pm && pm.phase);
+      if (spinner || (active && pmActive)) {
         if (!active) {
           const base = readNewestChat();
           const stage = stageOf(spinner);
@@ -492,14 +682,21 @@
             jobId: 'dom:' + (++seq),
             baseIdx: base.idx,
             baseText: base.text,
-            lastChars: -1,
-            lastStage: stage,
-            lastThinking: false,
+            lastSig: '',
+            lastThoughtChars: 0,
+            lastCountUnit: 'chars',
             aborted: false,
             endTimer: null,
             pollTimer: setInterval(() => { check(); emitProgress(false); }, 1000),
           };
-          post({ type: 'start', jobId: active.jobId, model: '', title: readCharacterTitle(), stage });
+          post({
+            type: 'start',
+            jobId: active.jobId,
+            model: (pm && pm.model) || '',
+            title: readCharacterTitle(),
+            stage,
+            avatar: readCharacterAvatar(),
+          });
           keepAlive.update();
         } else {
           if (active.endTimer) { clearTimeout(active.endTimer); active.endTimer = null; }
@@ -524,7 +721,7 @@
         scheduled = true;
         setTimeout(() => { scheduled = false; check(); }, 150);
       });
-      mo.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
+      mo.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style'] });
     };
     if (document.readyState === 'loading') {
       document.addEventListener('DOMContentLoaded', startObserving, { once: true });
@@ -544,7 +741,7 @@
     };
   })();
 
-  // ---- native → page commands (notification Stop action, chat deep-link) ----
+  // ---- native → page commands (Stop, Reroll, chat deep-link, edge-swipe) ----
   window.__pocketRisuStopGeneration = (jobId) => {
     if (typeof jobId !== 'string' || !jobId) return;
     if (jobId.startsWith('chat:')) {
@@ -560,6 +757,15 @@
     if (jobId.startsWith('chat:')) {
       window.dispatchEvent(new CustomEvent('pocketrisu:open-chat', { detail: { id: jobId.slice(5) } }));
     }
+  };
+  window.__pocketRisuRerollGeneration = (jobId) => {
+    const raw = typeof jobId === 'string' ? jobId : '';
+    const id = raw.startsWith('chat:') ? raw.slice(5) : raw;
+    window.dispatchEvent(new CustomEvent('pocketrisu:reroll', { detail: { id, jobId: raw } }));
+  };
+  window.__pocketRisuEdgeSwipe = (direction) => {
+    if (typeof direction !== 'string' || !direction) return;
+    window.dispatchEvent(new CustomEvent('pocketrisu:edge-swipe', { detail: { direction } }));
   };
 
   // ---- downloads of in-page data (exported cards, presets, logs…) ----

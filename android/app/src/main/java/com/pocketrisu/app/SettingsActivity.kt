@@ -38,6 +38,7 @@ class SettingsActivity : ComponentActivity() {
     private lateinit var rootFrame: FrameLayout
     private lateinit var server: EditText
     private lateinit var strong: Switch
+    private lateinit var hapticsSwitch: Switch
     private lateinit var lockSwitch: Switch
     private lateinit var biometricSwitch: Switch
     private lateinit var hidePreviewSwitch: Switch
@@ -168,6 +169,18 @@ class SettingsActivity : ComponentActivity() {
                     "Now Bar에 나타나지 않으면 설정 › 개발자 옵션에서 '모든 앱에 실시간 알림 표시'" +
                     "(Live notifications for all apps)를 켜세요. One UI는 허용된 앱만 Now Bar에 올리기 때문입니다."
             )
+        )
+        hapticsSwitch = Switch(this).apply {
+            text = "단계 전환 · 완료 햅틱 진동"
+            textSize = 16f
+            isChecked = AppSettings.isHapticsEnabled(context)
+            setOnCheckedChangeListener { _, checked ->
+                AppSettings.setHapticsEnabled(context, checked)
+            }
+        }
+        column.addView(hapticsSwitch)
+        column.addView(
+            note("앱을 보고 있을 때 추론→응답 전환, 응답 완료, 생성 실패 시 가벼운 햅틱 진동으로 알려 줍니다.")
         )
 
         column.addView(heading("배터리"))
@@ -415,6 +428,7 @@ class SettingsActivity : ComponentActivity() {
         AppSettings.prefs(this).edit()
             .putString(AppSettings.KEY_SERVER, raw)
             .putBoolean(AppSettings.KEY_STRONG, strong.isChecked)
+            .putBoolean(AppSettings.KEY_HAPTICS, hapticsSwitch.isChecked)
             .apply()
         Toast.makeText(this, "저장했어요.", Toast.LENGTH_SHORT).show()
         startActivity(
