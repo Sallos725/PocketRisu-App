@@ -25,6 +25,7 @@ final class GenerationTracker {
     private var pendingPush: [String: Task<Void, Never>] = [:]
     private var updateTasks: [String: Task<Void, Never>] = [:]
     private var watchdog: Timer?
+    private var pollTimer: Timer?
     private var recoveryTask: Task<Void, Never>?
     private var stopObserver: NSObjectProtocol?
     private var rerollObserver: NSObjectProtocol?
@@ -32,6 +33,9 @@ final class GenerationTracker {
     var onStopRequested: ((String) -> Void)?
     var onRerollRequested: ((String) -> Void)?
     var onOpenChatRequested: ((String) -> Void)?
+    /// Native heartbeat that nudges the WebView to emit fresh progress even when
+    /// WebKit throttles in-page JS timers in the background.
+    var onPollRequested: (() -> Void)?
 
     /// No event from the page for this long (it stayed frozen, or reloaded and
     /// never picked the job up again): give up on that job.
@@ -39,8 +43,9 @@ final class GenerationTracker {
     /// Grace period to keep audio keep-alive & Live Activity alive while a
     /// terminated web process reloads and re-attaches to its server job.
     private let recoveryGrace: TimeInterval = 25
-    /// Live Activity updates are budgeted by the system; one every ~2 s is plenty.
-    private let minPushInterval: TimeInterval = 2
+    /// With `NSSupportsLiveActivitiesFrequentUpdates`, 1 s keeps the Dynamic
+    /// Island responsive in the background without flooding ActivityKit.
+    private let minPushInterval: TimeInterval = 1.0
     /// Keep finished (`done`/`failed`) Live Activities visible so the user can tap
     /// Reroll / Retry from the Lock Screen or Dynamic Island.
     private let finishedDismissalDelay: TimeInterval = 2 * 60
@@ -228,6 +233,7 @@ final class GenerationTracker {
         tracked[jobId] = Tracked(attributes: attributes, activity: activity, state: state, lastPushed: Date(), lastEvent: Date())
         KeepAlive.shared.start()
         startWatchdog()
+        startPollTimer()
     }
 
     private func progress(
@@ -403,6 +409,8 @@ final class GenerationTracker {
             KeepAlive.shared.stop()
             watchdog?.invalidate()
             watchdog = nil
+            pollTimer?.invalidate()
+            pollTimer = nil
             recoveryTask?.cancel()
             recoveryTask = nil
         } else if !tracked.values.contains(where: \.recovering) {
@@ -503,6 +511,18 @@ final class GenerationTracker {
                 }
             }
         }
+    }
+
+    private func startPollTimer() {
+        guard pollTimer == nil else { return }
+        let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, !self.tracked.isEmpty else { return }
+                self.onPollRequested?()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        pollTimer = timer
     }
 
     // MARK: - Background Notification

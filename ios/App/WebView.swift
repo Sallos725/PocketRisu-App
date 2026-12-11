@@ -120,6 +120,12 @@ struct WebView: UIViewRepresentable {
             GenerationTracker.shared.onOpenChatRequested = { [weak self] jobId in
                 self?.openChat(jobId)
             }
+            GenerationTracker.shared.onPollRequested = { [weak self] in
+                self?.webView?.evaluateJavaScript(
+                    "window.__pocketRisuPollProgress && window.__pocketRisuPollProgress()",
+                    completionHandler: nil
+                )
+            }
         }
 
         // MARK: Edge-swipe gestures (mobile drawer)

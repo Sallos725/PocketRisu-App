@@ -266,6 +266,25 @@ enum BridgeScript {
       if (source) { try { source.stop(); } catch (e) {} source.disconnect(); source = null; }
       if (ctx) ctx.suspend().catch(() => {});
     };
+    // Pre-unlock AudioContext inside the first real user gesture so iOS WebKit
+    // allows resuming it later even if generation starts asynchronously or in background.
+    const unlockOnGesture = () => {
+      try {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC || ctx) return;
+        ctx = new AC();
+        ctx.addEventListener('statechange', () => {
+          if (ctx && ctx.state !== 'running' && running() && window.__pocketRisuStrongKeepAlive) {
+            ctx.resume().catch(() => {});
+          }
+        });
+        ctx.resume().then(() => {
+          if (!running() && ctx) ctx.suspend().catch(() => {});
+        }).catch(() => {});
+      } catch (e) {}
+    };
+    window.addEventListener('pointerdown', unlockOnGesture, { once: true, capture: true, passive: true });
+    window.addEventListener('touchstart', unlockOnGesture, { once: true, capture: true, passive: true });
     return {
       isRunning: running,
       update() {
@@ -773,6 +792,7 @@ enum BridgeScript {
     return {
       isActive: () => active !== null,
       currentStage,
+      pollNow: () => { check(); if (active) emitProgress(false); },
       yieldToModelJob: () => { if (active) finish(true); },
       stop: () => {
         if (active) active.aborted = true;
@@ -807,6 +827,16 @@ enum BridgeScript {
   window.__pocketRisuEdgeSwipe = (direction) => {
     if (direction !== 'left' && direction !== 'right') return;
     window.dispatchEvent(new CustomEvent('pocketrisu:edge-swipe', { detail: { direction } }));
+  };
+  window.__pocketRisuPollProgress = () => {
+    try {
+      if (pageAnnounces()) {
+        window.dispatchEvent(new CustomEvent('pocketrisu:poll'));
+      } else {
+        domWatch.pollNow();
+      }
+      keepAlive.update();
+    } catch (e) {}
   };
 })();
 """#

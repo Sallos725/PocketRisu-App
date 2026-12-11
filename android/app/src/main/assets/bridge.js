@@ -916,6 +916,13 @@
   };
   // The app calls this for a blob:/data:/same-origin image URL (DownloadListener or long-press).
   window.__pocketRisuSaveBlob = (href, name) => { saveInPage(href, name); };
+  window.__pocketRisuPollProgress = () => {
+    try {
+      if (pageAnnounces()) {
+        window.dispatchEvent(new CustomEvent('pocketrisu:poll'));
+      }
+    } catch (e) {}
+  };
 
   const inPageUrl = (href) => /^(blob|data):/i.test(href || '');
   const origClick = HTMLAnchorElement.prototype.click;
