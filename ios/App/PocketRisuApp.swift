@@ -55,6 +55,7 @@ struct RootView: View {
                         loadError: $loadError,
                         isLoading: $isLoading)
                 .id(settings)
+                .ignoresSafeArea(.container, edges: .all)
 
                 if isLoading && loadError == nil {
                     LoadingPill()

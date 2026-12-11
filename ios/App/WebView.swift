@@ -48,10 +48,11 @@ struct WebView: UIViewRepresentable {
         webView.isInspectable = true
         #endif
         webView.isOpaque = false
-        webView.backgroundColor = .black
-        webView.scrollView.backgroundColor = .black
-        // SwiftUI already places WebView within the Safe Area; avoid double insets
-        // with Stage Manager / external / floating keyboards on iPadOS.
+        webView.backgroundColor = .clear
+        webView.scrollView.backgroundColor = .clear
+        webView.scrollView.bounces = false
+        // Edge-to-edge under Dynamic Island and home indicator; the web page
+        // uses viewport-fit=cover and env(safe-area-inset-*) for inset layout.
         webView.scrollView.contentInsetAdjustmentBehavior = .never
         context.coordinator.webView = webView
         context.coordinator.attachNativeHandlers()

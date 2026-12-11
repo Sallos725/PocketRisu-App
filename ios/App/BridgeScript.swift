@@ -34,6 +34,24 @@ enum BridgeScript {
   // Ask the page for progress (it reads the answer from the chat).
   window.__pocketRisuNative = true;
 
+  // Ensure edge-to-edge viewport-fit=cover so env(safe-area-inset-*) works
+  // even against stock PocketRisu servers without a custom index.html.
+  const ensureViewportCover = () => {
+    try {
+      let meta = document.querySelector('meta[name="viewport"]');
+      if (!meta && document.head) {
+        meta = document.createElement('meta');
+        meta.name = 'viewport';
+        meta.content = 'width=device-width, initial-scale=1.0, viewport-fit=cover';
+        document.head.appendChild(meta);
+      } else if (meta && !/viewport-fit\s*=\s*cover/i.test(meta.content || '')) {
+        meta.content = (meta.content ? meta.content + ', ' : '') + 'viewport-fit=cover';
+      }
+    } catch (e) {}
+  };
+  if (document.head) ensureViewportCover();
+  else document.addEventListener('DOMContentLoaded', ensureViewportCover, { once: true });
+
   const post = (msg) => {
     try { window.webkit.messageHandlers.pocketrisu.postMessage(msg); } catch (e) {}
   };
