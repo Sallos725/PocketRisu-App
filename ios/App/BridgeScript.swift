@@ -450,12 +450,22 @@ enum BridgeScript {
 
     const readProviderManagerFloating = () => {
       try {
-        const el = document.getElementById('yumi-flotting-window');
+        const outer = document.querySelector('.yumi-flotting-window');
+        if (outer) {
+          if (outer.style && outer.style.display === 'none') return null;
+          const ocs = window.getComputedStyle ? window.getComputedStyle(outer) : null;
+          if (ocs && (ocs.display === 'none' || ocs.visibility === 'hidden' || ocs.opacity === '0')) return null;
+        }
+        const el = document.querySelector('.yumi-flotting-window .pm-floating-window')
+          || document.querySelector('.pm-floating-window')
+          || outer
+          || document.getElementById('yumi-flotting-window');
         if (!el) return null;
         if (el.style && el.style.display === 'none') return null;
         const cs = window.getComputedStyle ? window.getComputedStyle(el) : null;
         if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0')) return null;
-        const raw = (el.innerText || el.textContent || '').trim();
+        const primaryCard = el.firstElementChild || el;
+        const raw = (primaryCard.innerText || primaryCard.textContent || '').trim();
         if (!raw) return null;
 
         let phase = '';

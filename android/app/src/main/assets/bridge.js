@@ -431,11 +431,21 @@
 
     const readProviderManager = () => {
       try {
-        const el = document.getElementById('yumi-flotting-window');
+        const outer = document.querySelector('.yumi-flotting-window');
+        if (outer) {
+          if (outer.style && outer.style.display === 'none') return null;
+          const oStyle = window.getComputedStyle(outer);
+          if (oStyle.display === 'none' || oStyle.visibility === 'hidden' || Number(oStyle.opacity) === 0) return null;
+        }
+        const el = document.querySelector('.yumi-flotting-window .pm-floating-window')
+          || document.querySelector('.pm-floating-window')
+          || outer
+          || document.getElementById('yumi-flotting-window');
         if (!el) return null;
         const style = window.getComputedStyle(el);
         if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) return null;
-        const raw = (el.innerText || el.textContent || '').trim();
+        const primaryCard = el.firstElementChild || el;
+        const raw = (primaryCard.innerText || primaryCard.textContent || '').trim();
         if (!raw) return null;
 
         let phase = '';
