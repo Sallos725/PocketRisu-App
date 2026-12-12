@@ -1,80 +1,56 @@
-# PocketRisu App (Android & iOS / iPadOS)
+# PocketRisu App (iOS · Android · macOS)
 
-셀프호스팅 [PocketRisu](https://github.com/kwaroran/RisuAI) 웹앱을 모바일·태블릿에서 안정적으로 쓰기 위한 네이티브 래퍼 앱입니다.
+셀프호스팅 [PocketRisu](https://github.com/PocketRisu/PocketRisu) 웹앱을 **iPhone / iPad, Android, macOS**에서 네이티브 경험으로 사용하기 위한 3플랫폼 래퍼 앱입니다.
 
-브라우저에서 다른 앱으로 전환할 때 생성이 끊기는 문제를 해결하고, **Android 실시간 알림(Live Updates / One UI Now Bar)** 과 **iOS/iPadOS 라이브 액티비티(Live Activity / Dynamic Island)** 로 생성 진행 상황을 실시간으로 보여 줍니다.
-
----
-
-## 주요 기능
-
-- **백그라운드 생성 유지**:
-  - **Android**: 생성 중에만 Foreground Service + Partial WakeLock + 렌더러 우선순위 유지 + Web Audio 강력 유지 모드
-  - **iOS / iPadOS**: 생성 중에만 무음 오디오 백그라운드 모드(`audio`) + `UIBackgroundTask` + Web Audio 강력 유지 모드
-  - 백그라운드에서 렌더러가 종료돼도 25초 유예 동안 유지하며 자동 재연결
-- **PocketRisu 4단계 컬러 그대로 연동**:
-  - 🔵 **1단계 (`#60A5FA` 파랑)**: 프롬프트·로어북 준비 중
-  - 🔴 **2단계 (`#DB2777` 빨강/로즈)**: 메모리 처리 (HypaV3)
-  - 🟢 **3단계 (`#34D399` 청록)**: AI 응답 대기 · 생각 중 · 생성 중
-  - 🟣 **4단계 (`#8B5CF6` 보라)**: 후처리 중 (Lightboard / 스크립트)
-- **실시간 알림 & 완료 푸시**:
-  - 경과 시간, 글자 수, 생성 속도(`자/초`), 최신 응답 프리뷰, 알림/잠금화면에서 바로 **중지** 버튼
-  - 앱이 백그라운드에 있을 때 응답이 완료/실패하면 푸시 알림
-- **파일 입출력 지원**: `.charx`, `.risum`, `.risup`, `.json` 등 커스텀 확장자 파일 선택 및 내보내기(`blob:`)·서버 백업 다운로드 지원
-- **iPadOS 최적화**: 데스크톱 Safari UA 자동 적용, Liquid Glass 네이티브 초기 설정 화면, 홈 화면 아이콘 길게 누르기 / `Cmd+,` 설정, `Cmd+R` 새로고침
-
----
-
-## 순정 PocketRisu 지원 & 선택적 서버 패치
-
-**순정 PocketRisu 서버를 수정하지 않아도 바로 사용할 수 있습니다!**
-앱이 3단계 감지 방식으로 서버 환경에 맞춰 자동 동작합니다:
-
-| 기능 | 순정 PocketRisu (수정 없음) | 서버 패치 적용 시 (`server-patch/`) |
-|---|:---:|:---:|
-| 백그라운드 생존 & 생성 유지 | ✅ | ✅ |
-| 모델 프리셋(서버 작업) 추적 | ✅ (`/api/model-jobs`) | ✅ |
-| 플러그인 프로바이더 / 클래식 모델 추적 | ✅ (DOM 감시) | ✅ |
-| 4단계 컬러 · 실시간 프리뷰 · 중지 · 완료 푸시 | ✅ | ✅ |
-| 생성 중 앱 내 다른 화면/캐릭터로 이동 시 추적 | 모델 프리셋만 ✅ | 모든 프로바이더 ✅ |
-| 정확한 `<Thoughts>` 생각 중 구분 · 모델명 · 채팅 딥링크 | 제한적 | ✅ 완벽 지원 |
-| 웹앱 자체 "소리로 세션 유지" 중복 자동 방지 | 수동 끄기 권장 | ✅ 자동 비활성화 |
-
-> 더 완벽한 연동을 원하시면 [`server-patch/`](./server-patch/README.md)의 미니 패치를 본인 PocketRisu 서버에 적용하세요 (`git apply` 한 줄).
-
----
-
-## 설치 방법
-
-[Releases](../../releases) 페이지에서 최신 `PocketRisu-Android.apk` 또는 `PocketRisu-iOS.ipa`를 받으세요.
-
-### Android (Android 10 이상, Live Update / Now Bar는 Android 16 / One UI 8 이상)
-1. `PocketRisu-Android.apk` 설치 (출처를 알 수 없는 앱 허용 필요)
-2. 앱 실행 후 본인 PocketRisu 서버 주소 입력 (예: `https://risu.example.com` 또는 `http://192.168.0.10:6001`)
-3. **Samsung One UI 8+에서 Now Bar가 안 보일 때**:
-   - **설정 › 개발자 옵션 › 모든 앱에 실시간 알림 표시(Live notifications for all apps)** 를 켜세요.
-   - 앱 아이콘 길게 누르기 › **설정**에서 알림·실시간 알림·배터리 최적화 제외 상태를 확인할 수 있습니다.
-
-### iOS / iPadOS (iOS / iPadOS 17 이상)
-> 백그라운드 유지를 위해 무음 오디오 모드를 사용하므로 App Store 대신 서명 안 된 `.ipa`로 배포합니다.
-
-1. [Sideloadly](https://sideloadly.io/), AltStore, SideStore 등으로 `PocketRisu-iOS.ipa`에 본인 Apple ID로 서명해 설치합니다.
-2. 앱 실행 후 본인 PocketRisu 서버 주소를 입력합니다.
-3. 이후 설정을 바꾸고 싶을 때는 **홈 화면 앱 아이콘 길게 누르기 › 설정**, 외장 키보드 **`Cmd+,`**, 또는 iOS **설정 앱 › PocketRisu**를 사용하면 됩니다. **`Cmd+R`** 로 새로고침할 수 있습니다.
-
----
-
-## 소스에서 빌드
-
-### Android
-Android SDK(Platform 36)와 JDK 17 이상이 필요합니다.
-```bash
-cd android
-./gradlew assembleDebug
-# 릴리스 서명 시 android/keystore.properties 작성 후:
-./gradlew assembleRelease
+```mermaid
+flowchart LR
+    PM["Provider Manager / PocketRisu Web"] -->|"Bridge Protocol v2.1\n(phase, thoughtPreview, avatar, toolName)"| Bridge["Native WebView Bridge"]
+    Server["PocketRisu Server\n(/api/model-jobs + /api/sync/events + /api/widget/recent)"] <-->|"Durable Journal + SSE Sync"| PM
+    Bridge --> iOS["iOS / iPadOS\nDynamic Island · Lock Screen · Widget · Face ID"]
+    Bridge --> Android["Android\nLive Updates (Now Bar) · Home Widget · Biometric"]
+    Bridge --> macOS["macOS\nMenu Bar Live HUD · App Nap Guard · Option+Space · Touch ID"]
 ```
 
-### iOS / iPadOS
-Xcode에서 `ios/PocketRisuApp.xcodeproj`를 열고 `PocketRisu`, `PocketRisuWidget` 타깃의 Signing Team을 본인 Apple ID로 선택한 뒤 실행합니다.
-`ios/project.yml` 수정 시 `xcodegen generate`로 프로젝트를 재생성할 수 있습니다.
+---
+
+## 주요 기능 (v2.1)
+
+### 공통 (iOS · Android · macOS 1:1 패리티)
+- **Provider Manager 실시간 단계 연동 (플러그인 무수정)**:
+  - 🔵 **준비 중 / 재연결** (`#60A5FA`)
+  - 🔴 **메모리 처리 (HypaV3)** (`#DB2777`)
+  - 🟠 **추론중 (`thinking`)** (`#F6AD55`) — 토큰/글자 수 + 선택적 추론 1줄 미리보기
+  - 🟣 **도구 호출 (`tool`)** (`#A78BFA`) — 현재 실행 중인 도구명 표시
+  - 🟢 **응답 생성중 (`writing`)** (`#34D399`) — 글자/토큰 수 + 실시간 속도(`t/s` / `자/초`) + 프리뷰
+  - 🟣 **후처리 (Lightboard)** (`#8B5CF6`)
+- **캐릭터 원형 아바타 + 4단계 파이프라인 스텝 바 + 완료 요약 카드** (총 소요 시간·추론량·본문량·평균 속도)
+- **인터랙티브 제어**: 진행 중 `중지`, 완료 시 `다시 생성(리롤)`, 실패 시 `재시도`
+- **음악 공존 백그라운드 전략**: Web Audio(`strong_keepalive_v2`) 기본 OFF — 음악/유튜브 재생을 끊지 않으며 서버사이드 저널링(`/api/model-jobs`)과 결합해 생성 유실을 방지합니다.
+
+### iOS / iPadOS (iOS 17+, 무료 Apple ID 사이드로드 호환)
+- **Edge-to-Edge 풀스크린**: 다이나믹 아일랜드·홈 인디케이터까지 자연스럽게 확장 (`viewport-fit=cover`)
+- **다이나믹 아일랜드 & 잠금화면 Live Activity**: App Group 없이 48×48 JPEG 아바타(≤1.8KB) 표시
+- **홈 화면 / 잠금화면 위젯 (`RecentChatsWidget`)**: App Group 없이 `AppIntentConfiguration`으로 서버 주소 지정 → 최근 채팅 바로가기 딥링크
+- **3손가락 탭 인앱 퀵 유틸리티**: 새로고침, 웹 캐시 정리(로그인 유지), KeepAlive/추론 미리보기/햅틱 토글, 메모리 진단
+- **이미지 롱프레스 저장 & 공유 시트**, **Face ID / 프라이버시 블러**, **좌/우 엣지 스와이프 드로어**, **1초 네이티브 백그라운드 폴링 하트비트**
+
+### Android (Android 10+ / Live Updates API 36)
+- **Live Updates (One UI Now Bar)** + 원형 캐릭터 `LargeIcon` + 4단계 진행 표시 + 추론 1줄 미리보기 + 완료 요약
+- **홈 화면 위젯 (`RecentChatsWidgetProvider`)**: 최근 채팅 자동 동기화 + 원탭 직행
+- **3손가락 탭 빠른 도구**, **PIN + 생체 잠금**, **햅틱 진동**
+
+### macOS (macOS 14+, 7일 재서명 만료 없음)
+- **상단 메뉴바 라이브 인디케이터 (`MenuBarExtra`)**: 다른 앱 작업 중에도 `추론중` / `도구 호출` / `응답 생성중` 실시간 확인 + 팝오버에서 아바타·4단계 바·프리뷰·중지/리롤 제어
+- **App Nap 방지 (`ProcessInfo.beginActivity`)**: 창을 최소화하거나 백그라운드에 둬도 생성 끊김 없음
+- **글로벌 단축키 (`⌥ + Space`)** 창 즉시 소환/숨김, **멀티 서버 프로파일 (`Cmd+1/2/3`)**, **Touch ID 잠금**, **Dock 뱃지 & 완료 알림**, **`Cmd+K` 퀵 유틸리티**
+
+---
+
+## 빌드 & 설치
+
+GitHub Actions(`.github/workflows/build.yml`)에서 푸시 및 태그(`v*`)마다 3플랫폼 아티팩트를 자동 빌드합니다:
+- **Android**: `PocketRisu-Android.apk`
+- **iOS / iPadOS**: `PocketRisu-iOS.ipa` (Sideloadly / AltStore / SideStore) 또는 Xcode에서 `ios/PocketRisuApp.xcodeproj` 열어 직접 `Cmd + R`
+- **macOS**: `PocketRisu-macOS.dmg` / `PocketRisu-macOS.app.zip` (또는 `cd macos && xcodegen generate && open PocketRisuMac.xcodeproj`)
+
+> 설계 결정 문서는 [`docs/adr/`](./docs/adr/)에 기록되어 있습니다.

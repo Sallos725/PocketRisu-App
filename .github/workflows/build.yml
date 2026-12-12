@@ -1,4 +1,4 @@
-name: Build PocketRisu App (Android & iOS)
+name: Build PocketRisu App (Android, iOS & macOS)
 
 on:
   push:
@@ -85,10 +85,60 @@ jobs:
           path: PocketRisu-iOS.ipa
           retention-days: 30
 
+  build-macos:
+    name: Build macOS DMG
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate macOS Xcode project
+        working-directory: macos
+        run: xcodegen generate
+
+      - name: Build macOS app
+        working-directory: macos
+        run: |
+          xcodebuild \
+            -project PocketRisuMac.xcodeproj \
+            -scheme PocketRisuMac \
+            -configuration Release \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package macOS DMG and ZIP
+        working-directory: macos
+        run: |
+          APP_PATH=$(find build/Build/Products/Release -maxdepth 1 -name '*.app' | head -n 1)
+          test -d "$APP_PATH"
+          echo "Found app bundle: $APP_PATH"
+          codesign --force --deep --sign - "$APP_PATH" || true
+          ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" ../PocketRisu-macOS.app.zip
+          rm -rf dmg_stage ../PocketRisu-macOS.dmg
+          mkdir -p dmg_stage
+          cp -R "$APP_PATH" dmg_stage/
+          ln -s /Applications dmg_stage/Applications
+          hdiutil create -volname "PocketRisu" -srcfolder dmg_stage -ov -format UDZO ../PocketRisu-macOS.dmg
+          ls -lh ../PocketRisu-macOS.dmg ../PocketRisu-macOS.app.zip
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: PocketRisu-macOS
+          path: |
+            PocketRisu-macOS.dmg
+            PocketRisu-macOS.app.zip
+          retention-days: 30
+
   release:
     name: Publish GitHub Release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build-android, build-ios]
+    needs: [build-android, build-ios, build-macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -103,6 +153,11 @@ jobs:
           name: PocketRisu-iOS
           path: artifacts
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: PocketRisu-macOS
+          path: artifacts
+
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
@@ -110,3 +165,5 @@ jobs:
           files: |
             artifacts/PocketRisu-Android.apk
             artifacts/PocketRisu-iOS.ipa
+            artifacts/PocketRisu-macOS.dmg
+            artifacts/PocketRisu-macOS.app.zip
