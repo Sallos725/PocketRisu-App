@@ -43,6 +43,7 @@ struct RootView: View {
     @State private var settings = AppSettings.load()
     @State private var loadError: String?
     @State private var isLoading = false
+    @State private var showQuickUtility = false
     @State private var availableUpdate: UpdateChecker.Release?
 
     var body: some View {
@@ -53,7 +54,12 @@ struct RootView: View {
                         strongKeepAlive: settings.strongKeepAlive,
                         reloadToken: reloadTrigger,
                         loadError: $loadError,
-                        isLoading: $isLoading)
+                        isLoading: $isLoading,
+                        onQuickUtilityRequested: {
+                            if !appLock.isLocked {
+                                showQuickUtility = true
+                            }
+                        })
                 .id(settings)
                 .ignoresSafeArea(.container, edges: .all)
 
@@ -116,16 +122,42 @@ struct RootView: View {
             )
             .preferredColorScheme(.dark)
         }
+        .sheet(isPresented: $showQuickUtility) {
+            QuickUtilityOverlay(
+                serverURL: settings.serverURL,
+                onReload: {
+                    showQuickUtility = false
+                    loadError = nil
+                    reloadTrigger += 1
+                },
+                onOpenSettings: {
+                    showQuickUtility = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                        showSettings = true
+                    }
+                },
+                onClose: {
+                    showQuickUtility = false
+                }
+            )
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+            .preferredColorScheme(.dark)
+        }
         .onOpenURL { url in
             handleDeepLink(url)
         }
         .onReceive(NotificationCenter.default.publisher(for: .pocketRisuOpenSettings)) { _ in
             if settings.serverURL != nil {
+                showQuickUtility = false
                 showSettings = true
             }
         }
         .onChange(of: appLock.isLocked) { _, locked in
-            if locked { showSettings = false }
+            if locked {
+                showSettings = false
+                showQuickUtility = false
+            }
         }
         .onChange(of: scenePhase) { _, newPhase in
             appLock.handleScenePhase(newPhase)
@@ -174,10 +206,21 @@ struct RootView: View {
         guard url.scheme?.lowercased() == "pocketrisu" else { return }
         let host = url.host?.lowercased() ?? ""
         if host == "settings" {
-            if settings.serverURL != nil { showSettings = true }
+            if settings.serverURL != nil {
+                showQuickUtility = false
+                showSettings = true
+            }
             return
         }
         let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        if host == "open-char" {
+            let chaId = comps?.queryItems?.first(where: { $0.name == "chaId" })?.value ?? ""
+            let chatId = comps?.queryItems?.first(where: { $0.name == "chatId" })?.value ?? ""
+            if !chaId.isEmpty || !chatId.isEmpty {
+                GenerationTracker.shared.openChar(chaId: chaId, chatId: chatId)
+            }
+            return
+        }
         let jobId = comps?.queryItems?.first(where: { $0.name == "jobId" })?.value ?? ""
         guard !jobId.isEmpty else { return }
         if host == "open" {
@@ -259,6 +302,7 @@ private struct LiquidGlassSetupView: View {
     @State private var serverText: String = UserDefaults.standard.string(forKey: "server_url") ?? ""
     @State private var audioKeepAlive: Bool = KeepAlive.isAudioKeepAliveEnabled
     @State private var strongKeepAlive: Bool = UserDefaults.standard.object(forKey: "strong_keepalive_v2") as? Bool ?? false
+    @State private var showThoughtPreview: Bool = GenerationTracker.isShowThoughtPreviewEnabled
     @State private var appLockEnabled: Bool = AppLockSettings.isLockEnabled
     @State private var privacyBlurEnabled: Bool = AppLockSettings.isPrivacyBlurEnabled
     @State private var hapticsEnabled: Bool = AppLockSettings.isHapticsEnabled
@@ -327,7 +371,7 @@ private struct LiquidGlassSetupView: View {
                 .foregroundStyle(.white)
             Text(isInitialSetup
                  ? "PocketRisu 서버 주소 또는 원본 RisuAI(risuai.xyz)를 입력하면\n다음부터는 바로 채팅 화면으로 열립니다."
-                 : "홈 화면 아이콘 길게 누르기 또는 Cmd+, 로 언제든 열 수 있습니다.")
+                 : "화면 3손가락 탭, 앱 아이콘 길게 누르기 또는 Cmd+, 로 열 수 있습니다.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -405,6 +449,18 @@ private struct LiquidGlassSetupView: View {
                         .font(.body.weight(.medium))
                         .foregroundStyle(.white)
                     Text("서버 저널링이 없는 순정 서버 전용입니다. 켜면 다른 앱 음악이 멈출 수 있습니다.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .tint(Color(red: 0.204, green: 0.827, blue: 0.600))
+
+            Toggle(isOn: $showThoughtPreview) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("추론 1줄 미리보기")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(.white)
+                    Text("다이나믹 아일랜드·잠금 화면에서 추론 중인 최신 1줄을 표시합니다.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -600,6 +656,9 @@ private struct LiquidGlassSetupView: View {
         UserDefaults.standard.set(trimmed, forKey: "server_url")
         UserDefaults.standard.set(audioKeepAlive, forKey: "audio_keepalive")
         UserDefaults.standard.set(strongKeepAlive, forKey: "strong_keepalive_v2")
+        UserDefaults.standard.set(showThoughtPreview, forKey: "show_thought_preview")
+        KeepAlive.shared.refreshAudioPreference()
+        GenerationTracker.shared.refreshLiveActivityPreferences()
         AppLockSettings.isLockEnabled = appLockEnabled
         AppLockSettings.isPrivacyBlurEnabled = privacyBlurEnabled
         AppLockSettings.isHapticsEnabled = hapticsEnabled
@@ -609,7 +668,7 @@ private struct LiquidGlassSetupView: View {
 
 // MARK: - iOS 26 Liquid Glass Modifiers (with iOS 17-18 Material fallback)
 
-private extension View {
+extension View {
     @ViewBuilder
     func liquidGlassSurface(cornerRadius: CGFloat) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
@@ -658,6 +717,7 @@ struct AppSettings: Equatable, Hashable {
             "server_url": "",
             "audio_keepalive": true,
             "strong_keepalive_v2": false,
+            "show_thought_preview": true,
         ])
         AppLockSettings.registerDefaults()
     }

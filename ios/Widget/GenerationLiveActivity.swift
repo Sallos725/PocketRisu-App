@@ -8,6 +8,7 @@ import WidgetKit
 struct PocketRisuWidgetBundle: WidgetBundle {
     var body: some Widget {
         GenerationLiveActivity()
+        RecentChatsWidget()
     }
 }
 
@@ -56,7 +57,10 @@ struct GenerationLiveActivity: Widget {
                     VStack(alignment: .leading, spacing: 8) {
                         PipelineProgressBar(phase: context.state.phase, showLabels: false)
                         HStack(alignment: .bottom, spacing: 8) {
-                            ExpandedBottomContent(state: context.state)
+                            ExpandedBottomContent(
+                                startedAt: context.attributes.startedAt,
+                                state: context.state
+                            )
                             ActionControl(
                                 phase: context.state.phase,
                                 jobId: context.attributes.jobId,
@@ -157,9 +161,9 @@ private struct LockScreenView: View {
                 PipelineProgressBar(phase: state.phase, showLabels: true)
 
                 // Phase-specific status pill or live preview text
-                LockScreenBodyContent(state: state)
+                LockScreenBodyContent(startedAt: context.attributes.startedAt, state: state)
 
-                // Footer Metrics
+                // Footer Metrics (done phase uses CompletionSummaryRow instead)
                 if shouldShowFooter(state: state) {
                     LockScreenMetricsRow(state: state)
                 }
@@ -170,6 +174,9 @@ private struct LockScreenView: View {
     }
 
     private func shouldShowFooter(state: GenerationAttributes.ContentState) -> Bool {
+        if state.phase == .done {
+            return false
+        }
         if state.phase == .thinking {
             return state.thoughtChars > 0 || state.effectiveSpeed != nil
         }
@@ -178,6 +185,7 @@ private struct LockScreenView: View {
 }
 
 private struct LockScreenBodyContent: View {
+    let startedAt: Date
     let state: GenerationAttributes.ContentState
 
     var body: some View {
@@ -185,11 +193,15 @@ private struct LockScreenBodyContent: View {
         case .thinking:
             VStack(alignment: .leading, spacing: 5) {
                 ThinkingStatusPill(state: state)
-                Text(state.phase.placeholderMessage)
-                    .font(.subheadline)
-                    .foregroundStyle(.white.opacity(0.68))
-                    .lineLimit(2)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                if state.showThoughtPreview && !state.thoughtPreview.isEmpty {
+                    ThoughtPreviewLine(text: state.thoughtPreview, maxChars: 96)
+                } else {
+                    Text(state.phase.placeholderMessage)
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.68))
+                        .lineLimit(2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
         case .tool:
             VStack(alignment: .leading, spacing: 5) {
@@ -212,6 +224,11 @@ private struct LockScreenBodyContent: View {
                     .foregroundStyle(.white.opacity(0.68))
                     .lineLimit(2)
                     .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        case .done:
+            VStack(alignment: .leading, spacing: 7) {
+                CompletionSummaryRow(startedAt: startedAt, state: state, compact: false)
+                PreviewText(state: state, lines: 3)
             }
         default:
             PreviewText(state: state, lines: 3)
@@ -307,6 +324,7 @@ private struct CompactTrailingView: View {
             Text("\(CompactFormatter.count(state.thoughtChars))\(state.unitSuffix)")
                 .font(.caption2.weight(.semibold).monospacedDigit())
                 .foregroundStyle(Color.pocketRisuAmber)
+                .contentTransition(.numericText())
                 .lineLimit(1)
         } else if state.phase == .tool {
             Text(state.phase.short)
@@ -317,6 +335,7 @@ private struct CompactTrailingView: View {
             Text("\(CompactFormatter.count(state.chars))\(state.unitSuffix)")
                 .font(.caption2.weight(.semibold).monospacedDigit())
                 .foregroundStyle(Color.pocketRisuEmerald)
+                .contentTransition(.numericText())
                 .lineLimit(1)
         } else {
             ElapsedText(context: context)
@@ -334,11 +353,13 @@ private struct ExpandedTrailingMetric: View {
             Text("\(state.thoughtChars.formatted())\(state.unitSuffix)")
                 .font(.caption2.weight(.medium).monospacedDigit())
                 .foregroundStyle(Color.pocketRisuAmber)
+                .contentTransition(.numericText())
                 .lineLimit(1)
         } else if state.chars > 0 {
             Text("\(state.chars.formatted())\(state.unitSuffix)")
                 .font(.caption2.monospacedDigit())
                 .foregroundStyle(.secondary)
+                .contentTransition(.numericText())
                 .lineLimit(1)
         } else if let spd = state.effectiveSpeed, !state.isFinished {
             Text("\(spd)\(state.speedSuffix)")
@@ -350,6 +371,7 @@ private struct ExpandedTrailingMetric: View {
 }
 
 private struct ExpandedBottomContent: View {
+    let startedAt: Date
     let state: GenerationAttributes.ContentState
 
     var body: some View {
@@ -357,11 +379,15 @@ private struct ExpandedBottomContent: View {
             switch state.phase {
             case .thinking:
                 ThinkingStatusPill(state: state)
-                Text(state.phase.placeholderMessage)
-                    .font(.caption)
-                    .foregroundStyle(.white.opacity(0.68))
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                if state.showThoughtPreview && !state.thoughtPreview.isEmpty {
+                    ThoughtPreviewLine(text: state.thoughtPreview, maxChars: 72)
+                } else {
+                    Text(state.phase.placeholderMessage)
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.68))
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
             case .tool:
                 if !state.toolName.isEmpty {
                     ToolStatusPill(toolName: state.toolName)
@@ -380,6 +406,9 @@ private struct ExpandedBottomContent: View {
                     .foregroundStyle(.white.opacity(0.68))
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
+            case .done:
+                PreviewText(state: state, lines: 2)
+                CompletionSummaryRow(startedAt: startedAt, state: state, compact: true)
             default:
                 PreviewText(state: state, lines: 2)
                 if state.chars > 0, (state.effectiveSpeed != nil || state.thoughtChars > 0) {
@@ -399,6 +428,89 @@ private struct ExpandedBottomContent: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct ThoughtPreviewLine: View {
+    let text: String
+    let maxChars: Int
+
+    var body: some View {
+        let collapsed = text
+            .replacingOccurrences(of: "\\s*\\n\\s*", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let clipped = collapsed.count > maxChars
+            ? "…" + String(collapsed.suffix(maxChars - 1))
+            : collapsed
+        HStack(spacing: 6) {
+            Capsule()
+                .fill(Color.pocketRisuAmber.opacity(0.65))
+                .frame(width: 2.5, height: 13)
+            Text(clipped)
+                .font(.caption.italic())
+                .foregroundStyle(Color.pocketRisuAmber.opacity(0.90))
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct CompletionSummaryRow: View {
+    let startedAt: Date
+    let state: GenerationAttributes.ContentState
+    let compact: Bool
+
+    private var elapsedSeconds: TimeInterval {
+        let end = state.endedAt ?? Date()
+        return max(0, end.timeIntervalSince(startedAt))
+    }
+
+    var body: some View {
+        HStack(spacing: compact ? 6 : 7) {
+            // Total elapsed duration badge
+            HStack(spacing: 3) {
+                Image(systemName: "clock")
+                    .font(.system(size: compact ? 8.5 : 9.5, weight: .semibold))
+                Text(CompactFormatter.duration(elapsedSeconds))
+                    .font(.caption2.weight(.semibold).monospacedDigit())
+                    .lineLimit(1)
+            }
+            .foregroundStyle(Color.pocketRisuDone)
+            .padding(.horizontal, compact ? 6 : 7)
+            .padding(.vertical, 2.5)
+            .background(Color.pocketRisuDone.opacity(0.16), in: Capsule())
+
+            // Thinking count badge (when reasoning occurred)
+            if state.thoughtChars > 0 {
+                HStack(spacing: 3) {
+                    Image(systemName: "brain")
+                        .font(.system(size: compact ? 8.5 : 9.5, weight: .semibold))
+                    Text("추론 \(CompactFormatter.count(state.thoughtChars))\(state.unitSuffix)")
+                        .font(.caption2.weight(.medium).monospacedDigit())
+                        .lineLimit(1)
+                }
+                .foregroundStyle(Color.pocketRisuAmber)
+                .padding(.horizontal, compact ? 6 : 7)
+                .padding(.vertical, 2.5)
+                .background(Color.pocketRisuAmber.opacity(0.16), in: Capsule())
+            }
+
+            if !compact {
+                Spacer(minLength: 2)
+            }
+
+            // Output count + average speed
+            if state.chars > 0 {
+                let speedText: String = {
+                    guard let spd = state.effectiveSpeed else { return "" }
+                    return " · \(spd.formatted())\(state.speedSuffix)"
+                }()
+                Text("\(CompactFormatter.count(state.chars))\(state.unitSuffix)\(speedText)")
+                    .font(.caption2.weight(.medium).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.80))
+                    .lineLimit(1)
+            }
+        }
     }
 }
 
@@ -480,35 +592,59 @@ private struct PipelineProgressBar: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 5) {
                 ForEach(0..<4, id: \.self) { idx in
+                    let active = isActiveSegment(index: idx, activeIndex: activeIdx)
                     Capsule()
-                        .fill(segmentColor(index: idx, activeIndex: activeIdx))
-                        .frame(height: 4)
+                        .fill(segmentFill(index: idx, activeIndex: activeIdx))
+                        .frame(height: active ? 5 : 4)
                         .shadow(
-                            color: isActiveSegment(index: idx, activeIndex: activeIdx)
-                                ? phase.tint.opacity(0.75)
-                                : .clear,
-                            radius: 4,
+                            color: active ? phase.tint.opacity(0.80) : .clear,
+                            radius: active ? 5 : 0,
                             x: 0,
                             y: 0
                         )
                 }
             }
+            .animation(.easeInOut(duration: 0.35), value: phase)
+
             if showLabels {
                 HStack(spacing: 5) {
                     ForEach(0..<4, id: \.self) { idx in
-                        Text(stageLabels[idx])
-                            .font(.system(size: 9.5, weight: isActiveSegment(index: idx, activeIndex: activeIdx) ? .semibold : .regular))
-                            .foregroundStyle(labelColor(index: idx, activeIndex: activeIdx))
-                            .frame(maxWidth: .infinity, alignment: .center)
-                            .lineLimit(1)
+                        let active = isActiveSegment(index: idx, activeIndex: activeIdx)
+                        HStack(spacing: 3) {
+                            if active {
+                                Image(systemName: "circle.fill")
+                                    .font(.system(size: 4.5))
+                                    .foregroundStyle(phase.tint)
+                                    .symbolEffect(.pulse, isActive: true)
+                            }
+                            Text(stageLabels[idx])
+                                .font(.system(size: 9.5, weight: active ? .semibold : .regular))
+                                .foregroundStyle(labelColor(index: idx, activeIndex: activeIdx))
+                                .lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .center)
                     }
                 }
+                .animation(.easeInOut(duration: 0.30), value: phase)
             }
         }
     }
 
     private func isActiveSegment(index: Int, activeIndex: Int) -> Bool {
         !phase.isTerminal && index == activeIndex
+    }
+
+    private func segmentFill(index: Int, activeIndex: Int) -> AnyShapeStyle {
+        if isActiveSegment(index: index, activeIndex: activeIndex) {
+            return AnyShapeStyle(
+                LinearGradient(
+                    colors: [phase.tint.opacity(0.78), phase.tint, Color.white.opacity(0.85)],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+            )
+        }
+        return AnyShapeStyle(segmentColor(index: index, activeIndex: activeIndex))
     }
 
     private func segmentColor(index: Int, activeIndex: Int) -> Color {
@@ -764,7 +900,17 @@ private enum CompactFormatter {
         if value >= 10_000 {
             return String(format: "%.1fk", Double(value) / 1000.0)
         }
-        return "\(value)"
+        return value.formatted()
+    }
+
+    static func duration(_ seconds: TimeInterval) -> String {
+        let total = max(0, Int(seconds.rounded()))
+        let mins = total / 60
+        let secs = total % 60
+        if mins > 0 {
+            return "\(mins)분 \(secs)초"
+        }
+        return "\(secs)초"
     }
 }
 

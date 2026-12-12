@@ -101,6 +101,10 @@ struct GenerationAttributes: ActivityAttributes {
         var retryInfo: String
         /// Actual routed model reported live by Provider Manager (overrides `attributes.model`).
         var liveModel: String
+        /// Latest 1-line reasoning snippet shown during `.thinking` (clipped to 120 chars).
+        var thoughtPreview: String
+        /// User preference for showing the 1-line reasoning preview during `.thinking`.
+        var showThoughtPreview: Bool
 
         init(
             phase: Phase,
@@ -113,7 +117,9 @@ struct GenerationAttributes: ActivityAttributes {
             speed: Int? = nil,
             toolName: String = "",
             retryInfo: String = "",
-            liveModel: String = ""
+            liveModel: String = "",
+            thoughtPreview: String = "",
+            showThoughtPreview: Bool = true
         ) {
             self.phase = phase
             self.chars = chars
@@ -126,11 +132,14 @@ struct GenerationAttributes: ActivityAttributes {
             self.toolName = toolName
             self.retryInfo = retryInfo
             self.liveModel = liveModel
+            self.thoughtPreview = thoughtPreview
+            self.showThoughtPreview = showThoughtPreview
         }
 
         private enum CodingKeys: String, CodingKey {
             case phase, chars, charsPerSec, preview, endedAt
             case thoughtChars, countUnit, speed, toolName, retryInfo, liveModel
+            case thoughtPreview, showThoughtPreview
         }
 
         init(from decoder: Decoder) throws {
@@ -146,6 +155,8 @@ struct GenerationAttributes: ActivityAttributes {
             self.toolName = try c.decodeIfPresent(String.self, forKey: .toolName) ?? ""
             self.retryInfo = try c.decodeIfPresent(String.self, forKey: .retryInfo) ?? ""
             self.liveModel = try c.decodeIfPresent(String.self, forKey: .liveModel) ?? ""
+            self.thoughtPreview = try c.decodeIfPresent(String.self, forKey: .thoughtPreview) ?? ""
+            self.showThoughtPreview = try c.decodeIfPresent(Bool.self, forKey: .showThoughtPreview) ?? true
         }
 
         var isFinished: Bool {

@@ -17,6 +17,7 @@ final class GenerationTracker {
         var state: GenerationAttributes.ContentState
         var recovering: Bool = false
         var firstTextAt: Date?
+        var lastWritingSpeed: Int?
         var lastPushed: Date
         var lastEvent: Date
     }
@@ -29,13 +30,61 @@ final class GenerationTracker {
     private var recoveryTask: Task<Void, Never>?
     private var stopObserver: NSObjectProtocol?
     private var rerollObserver: NSObjectProtocol?
+    private var queuedOpenChatJobId: String?
+    private var queuedOpenChar: (chaId: String, chatId: String)?
 
     var onStopRequested: ((String) -> Void)?
     var onRerollRequested: ((String) -> Void)?
-    var onOpenChatRequested: ((String) -> Void)?
+    var onOpenChatRequested: ((String) -> Void)? {
+        didSet {
+            if let jobId = queuedOpenChatJobId, let handler = onOpenChatRequested {
+                queuedOpenChatJobId = nil
+                handler(jobId)
+            }
+        }
+    }
+    var onOpenCharRequested: ((String, String) -> Void)? {
+        didSet {
+            if let pending = queuedOpenChar, let handler = onOpenCharRequested {
+                queuedOpenChar = nil
+                handler(pending.chaId, pending.chatId)
+            }
+        }
+    }
     /// Native heartbeat that nudges the WebView to emit fresh progress even when
     /// WebKit throttles in-page JS timers in the background.
     var onPollRequested: (() -> Void)?
+
+    static var isShowThoughtPreviewEnabled: Bool {
+        UserDefaults.standard.object(forKey: "show_thought_preview") as? Bool ?? true
+    }
+
+    // MARK: Live Diagnostics (used by QuickUtilityOverlay)
+
+    var activeCount: Int { tracked.count }
+
+    var primaryActivePhase: GenerationAttributes.ContentState.Phase? {
+        tracked.values.sorted(by: { $0.lastEvent > $1.lastEvent }).first?.state.phase
+    }
+
+    var activePhaseSummary: String {
+        guard let first = tracked.values.sorted(by: { $0.lastEvent > $1.lastEvent }).first else {
+            return "대기 중"
+        }
+        switch first.state.phase {
+        case .preparing: return "준비 중"
+        case .memory: return "메모리 처리"
+        case .waiting: return "응답 대기"
+        case .thinking: return "추론중"
+        case .tool: return first.state.toolName.isEmpty ? "도구 호출" : "도구 (\(first.state.toolName))"
+        case .writing: return "응답 생성중"
+        case .extras: return "후처리 중"
+        case .reconnecting: return "재연결 중"
+        case .done: return "응답 완료"
+        case .failed: return "생성 실패"
+        case .stopped: return "중지됨"
+        }
+    }
 
     /// No event from the page for this long (it stayed frozen, or reloaded and
     /// never picked the job up again): give up on that job.
@@ -75,8 +124,13 @@ final class GenerationTracker {
     // MARK: Events from the page
 
     func handle(_ body: [String: Any]) {
-        guard let type = body["type"] as? String,
-              let jobId = body["jobId"] as? String, !jobId.isEmpty else { return }
+        guard let type = body["type"] as? String else { return }
+        if type == "recent-chats" {
+            // Forwarded by Bridge v2.1; iOS widgets query `/api/widget/recent` directly
+            // via AppIntentConfiguration without App Groups.
+            return
+        }
+        guard let jobId = body["jobId"] as? String, !jobId.isEmpty else { return }
         switch type {
         case "start":
             start(jobId: jobId,
@@ -94,6 +148,7 @@ final class GenerationTracker {
                      explicitPhase: body["phase"] as? String,
                      liveModel: body["model"] as? String,
                      thoughtChars: Self.intValue(body["thoughtChars"]),
+                     thoughtPreview: body["thoughtPreview"] as? String,
                      countUnit: body["countUnit"] as? String,
                      speed: Self.intValue(body["speed"]),
                      toolName: body["toolName"] as? String,
@@ -178,7 +233,31 @@ final class GenerationTracker {
 
     func openChat(jobId: String) {
         guard !jobId.isEmpty else { return }
-        onOpenChatRequested?(jobId)
+        if let handler = onOpenChatRequested {
+            handler(jobId)
+        } else {
+            queuedOpenChatJobId = jobId
+        }
+    }
+
+    func openChar(chaId: String, chatId: String) {
+        guard !chaId.isEmpty || !chatId.isEmpty else { return }
+        if let handler = onOpenCharRequested {
+            handler(chaId, chatId)
+        } else {
+            queuedOpenChar = (chaId, chatId)
+        }
+    }
+
+    /// Immediately propagates Live Activity display preference changes (e.g. from QuickUtilityOverlay).
+    func refreshLiveActivityPreferences() {
+        let showThought = Self.isShowThoughtPreviewEnabled
+        for jobId in Array(tracked.keys) {
+            guard var t = tracked[jobId], t.state.showThoughtPreview != showThought else { continue }
+            t.state.showThoughtPreview = showThought
+            tracked[jobId] = t
+            push(jobId)
+        }
     }
 
     // MARK: - Lifecycle
@@ -210,7 +289,9 @@ final class GenerationTracker {
             chars: 0,
             charsPerSec: nil,
             preview: "",
-            endedAt: nil
+            endedAt: nil,
+            thoughtPreview: "",
+            showThoughtPreview: Self.isShowThoughtPreviewEnabled
         )
         let avatarData = Self.sanitizeAvatar(avatarBase64)
         let attributes = GenerationAttributes(
@@ -246,6 +327,7 @@ final class GenerationTracker {
         explicitPhase: String? = nil,
         liveModel: String? = nil,
         thoughtChars: Int? = nil,
+        thoughtPreview: String? = nil,
         countUnit: String? = nil,
         speed: Int? = nil,
         toolName: String? = nil,
@@ -261,6 +343,7 @@ final class GenerationTracker {
         if safeChars > 0 && t.firstTextAt == nil { t.firstTextAt = now }
         t.state.chars = safeChars
         t.state.preview = Self.clip(preview)
+        t.state.showThoughtPreview = Self.isShowThoughtPreviewEnabled
 
         if let thoughtChars, thoughtChars >= 0 {
             t.state.thoughtChars = max(t.state.thoughtChars, thoughtChars)
@@ -289,6 +372,17 @@ final class GenerationTracker {
         )
         t.state.phase = phase
 
+        if phase == .thinking {
+            if let thoughtPreview {
+                let clipped = Self.clipThoughtPreview(thoughtPreview)
+                if !clipped.isEmpty {
+                    t.state.thoughtPreview = clipped
+                }
+            }
+        } else {
+            t.state.thoughtPreview = ""
+        }
+
         if phase == .tool {
             let trimmedTool = (toolName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             t.state.toolName = String(trimmedTool.prefix(48))
@@ -308,6 +402,9 @@ final class GenerationTracker {
             if elapsed >= 1.5 {
                 let cps = Int(Double(safeChars) / elapsed)
                 t.state.charsPerSec = cps > 0 ? cps : nil
+            }
+            if let spd = t.state.effectiveSpeed {
+                t.lastWritingSpeed = spd
             }
         } else {
             t.state.charsPerSec = nil
@@ -373,7 +470,19 @@ final class GenerationTracker {
         }
         t.state.toolName = ""
         t.state.retryInfo = ""
-        t.state.endedAt = Date()
+        t.state.thoughtPreview = ""
+        let endedAt = Date()
+        t.state.endedAt = endedAt
+        if phase == .done, t.state.effectiveSpeed == nil, t.state.chars > 0 {
+            if let lastSpeed = t.lastWritingSpeed, lastSpeed > 0 {
+                t.state.charsPerSec = lastSpeed
+            } else {
+                let startRef = t.firstTextAt ?? t.attributes.startedAt
+                let elapsed = max(1.0, endedAt.timeIntervalSince(startRef))
+                let avg = Int((Double(t.state.chars) / elapsed).rounded())
+                if avg > 0 { t.state.charsPerSec = avg }
+            }
+        }
         tracked[jobId] = t
 
         if UIApplication.shared.applicationState == .active {
@@ -603,6 +712,12 @@ final class GenerationTracker {
     /// Keeps the Live Activity payload well under the 4 KB limit.
     private static func clip(_ s: String) -> String {
         String(s.suffix(180))
+    }
+
+    private static func clipThoughtPreview(_ s: String) -> String {
+        let flattened = flatten(s)
+        guard !flattened.isEmpty else { return "" }
+        return String(flattened.suffix(120))
     }
 
     private static func flatten(_ s: String) -> String {

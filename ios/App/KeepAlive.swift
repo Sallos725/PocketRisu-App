@@ -51,6 +51,17 @@ final class KeepAlive {
         endBackgroundTask()
     }
 
+    /// Immediately applies changes to `audio_keepalive` while a generation is active.
+    func refreshAudioPreference() {
+        guard isActive else { return }
+        if Self.isAudioKeepAliveEnabled {
+            resumeIfNeeded()
+        } else {
+            player?.stop()
+            try? AVAudioSession.sharedInstance().setActive(false)
+        }
+    }
+
     private func resumeIfNeeded() {
         guard isActive, Self.isAudioKeepAliveEnabled else { return }
         do {

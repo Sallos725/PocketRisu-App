@@ -373,6 +373,10 @@ enum BridgeScript {
       if (typeof d.phase === 'string' && d.phase) msg.phase = d.phase;
       if (typeof d.model === 'string' && d.model) msg.model = d.model;
       if (typeof d.thoughtChars === 'number' && Number.isFinite(d.thoughtChars)) msg.thoughtChars = Math.max(0, Math.round(d.thoughtChars));
+      if (typeof d.thoughtPreview === 'string' && d.thoughtPreview) {
+        const tp = d.thoughtPreview.replace(/\s*\n\s*/g, ' ').trim();
+        if (tp) msg.thoughtPreview = tp.length > 120 ? tp.slice(-120) : tp;
+      }
       if (d.countUnit === 'tokens' || d.countUnit === 'chars') msg.countUnit = d.countUnit;
       if (typeof d.speed === 'number' && Number.isFinite(d.speed) && d.speed > 0) msg.speed = Math.round(d.speed);
       if (typeof d.toolName === 'string' && d.toolName) msg.toolName = d.toolName;
@@ -392,6 +396,29 @@ enum BridgeScript {
       post(msg);
     }
     keepAlive.update();
+  });
+
+  // ---- recent chats snapshot (Bridge v2.1) ----
+  window.addEventListener('pocketrisu:recent-chats', (event) => {
+    try {
+      const detail = event && event.detail;
+      const rawItems = Array.isArray(detail) ? detail : (detail && Array.isArray(detail.items) ? detail.items : null);
+      if (!rawItems) return;
+      const items = [];
+      for (const item of rawItems.slice(0, 12)) {
+        if (!item || typeof item !== 'object') continue;
+        const chaId = typeof item.chaId === 'string' ? item.chaId : '';
+        const chatId = typeof item.chatId === 'string' ? item.chatId : '';
+        const name = typeof item.name === 'string' ? item.name.slice(0, 80) : '';
+        const chatName = typeof item.chatName === 'string' ? item.chatName.slice(0, 80) : '';
+        const lastInteraction = (typeof item.lastInteraction === 'number' && Number.isFinite(item.lastInteraction))
+          ? item.lastInteraction
+          : 0;
+        if (!chaId && !name) continue;
+        items.push({ chaId, chatId, name, chatName, lastInteraction });
+      }
+      post({ type: 'recent-chats', items });
+    } catch (e) {}
   });
 
   // ---- fetch hook ----
@@ -591,11 +618,14 @@ enum BridgeScript {
       const anyThoughtEl = pmThoughtEl || bodyEl.querySelector('details');
       const hasThoughts = !!anyThoughtEl;
       let thoughtChars = 0;
+      let thoughtPreview = '';
       if (anyThoughtEl) {
         try {
           const tc = anyThoughtEl.cloneNode(true);
           tc.querySelectorAll('summary, script, style, button').forEach((n) => n.remove());
-          thoughtChars = (tc.textContent || '').replace(/\s+/g, ' ').trim().length;
+          const thoughtText = (tc.textContent || '').replace(/\s+/g, ' ').trim();
+          thoughtChars = thoughtText.length;
+          if (thoughtText) thoughtPreview = thoughtText.slice(-120);
         } catch (e) {}
       }
       let text = '';
@@ -607,7 +637,7 @@ enum BridgeScript {
       let name = '';
       const nameEl = best.querySelector('span.text-lg, span.text-xl');
       if (nameEl) name = (nameEl.textContent || '').trim();
-      return { idx: bestIdx, text, name, hasThoughts, thoughtChars, hasError };
+      return { idx: bestIdx, text, name, hasThoughts, thoughtChars, thoughtPreview, hasError };
     };
 
     const readCharacterAvatar = () => {
@@ -666,6 +696,7 @@ enum BridgeScript {
       if (extras) phase = 'extras';
       const thinking = phase === 'thinking' || (!phase && isNewMsg && latest.hasThoughts && text.length === 0);
       const thoughtChars = Math.max(pm ? pm.thoughtChars : 0, isNewMsg ? latest.thoughtChars : 0);
+      const thoughtPreview = (thinking && isNewMsg && latest.thoughtPreview) ? latest.thoughtPreview : '';
       const countUnit = pm && pm.countUnit ? pm.countUnit : 'chars';
       const chars = (pm && pm.countUnit === 'tokens' && pm.outputChars > 0) ? pm.outputChars : text.length;
       const speed = pm && pm.speed ? pm.speed : null;
@@ -674,7 +705,7 @@ enum BridgeScript {
       const model = pm ? pm.model : '';
       const stage = extras ? 4 : ((chars > 0 || thinking || phase === 'tool' || phase === 'writing') && rawStage < 3 ? 3 : rawStage);
 
-      const sig = `${chars}|${stage}|${thinking}|${phase}|${thoughtChars}|${countUnit}|${speed || ''}|${toolName}|${retryInfo}|${model}`;
+      const sig = `${chars}|${stage}|${thinking}|${phase}|${thoughtChars}|${thoughtPreview}|${countUnit}|${speed || ''}|${toolName}|${retryInfo}|${model}`;
       if (!force && sig === active.lastSig) return;
       active.lastSig = sig;
       active.lastThoughtChars = thoughtChars;
@@ -691,6 +722,7 @@ enum BridgeScript {
         thoughtChars,
         countUnit,
       };
+      if (thoughtPreview) msg.thoughtPreview = thoughtPreview;
       if (phase) msg.phase = phase;
       if (speed !== null) msg.speed = speed;
       if (toolName) msg.toolName = toolName;
@@ -802,6 +834,122 @@ enum BridgeScript {
     };
   })();
 
+  // ---- long-press image detection (~500ms stationary touch on <img>) ----
+  (() => {
+    const HOLD_MS = 500;
+    const MOVE_LIMIT_PX = 10;
+    let timer = null;
+    let startX = 0;
+    let startY = 0;
+    let targetImg = null;
+    let suppressClickUntil = 0;
+
+    const cancel = () => {
+      if (timer) { clearTimeout(timer); timer = null; }
+      targetImg = null;
+    };
+
+    const blobToDataUrl = (img, src) => {
+      return new Promise((resolve) => {
+        const fallbackCanvas = () => {
+          try {
+            const w = img.naturalWidth || img.width;
+            const h = img.naturalHeight || img.height;
+            if (!w || !h) { resolve(''); return; }
+            const canvas = document.createElement('canvas');
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) { resolve(''); return; }
+            ctx.drawImage(img, 0, 0, w, h);
+            resolve(canvas.toDataURL('image/png'));
+          } catch (e) {
+            resolve('');
+          }
+        };
+        try {
+          origFetch(src).then((res) => {
+            if (!res.ok) throw new Error('blob fetch failed');
+            return res.blob();
+          }).then((blob) => {
+            const reader = new FileReader();
+            reader.onloadend = () => {
+              if (typeof reader.result === 'string' && reader.result.startsWith('data:')) {
+                resolve(reader.result);
+              } else {
+                fallbackCanvas();
+              }
+            };
+            reader.onerror = fallbackCanvas;
+            reader.readAsDataURL(blob);
+          }).catch(fallbackCanvas);
+        } catch (e) {
+          fallbackCanvas();
+        }
+      });
+    };
+
+    const emitImageAction = async (img) => {
+      try {
+        const rawSrc = (img.currentSrc || img.getAttribute('src') || img.src || '').trim();
+        if (!rawSrc) return;
+        const alt = (img.alt || img.getAttribute('title') || '').trim().slice(0, 120);
+        if (rawSrc.startsWith('blob:')) {
+          const dataUrl = await blobToDataUrl(img, rawSrc);
+          if (!dataUrl) return;
+          post({ type: 'image-action', src: dataUrl, alt });
+          return;
+        }
+        if (rawSrc.startsWith('data:')) {
+          post({ type: 'image-action', src: rawSrc, alt });
+          return;
+        }
+        let resolved = rawSrc;
+        try { resolved = new URL(rawSrc, location.href).href; } catch (e) {}
+        post({ type: 'image-action', src: resolved, alt });
+      } catch (e) {}
+    };
+
+    document.addEventListener('touchstart', (event) => {
+      cancel();
+      if (!event.touches || event.touches.length !== 1) return;
+      const el = event.target && event.target.closest ? event.target.closest('img') : null;
+      if (!el) return;
+      const rawSrc = (el.currentSrc || el.getAttribute('src') || el.src || '').trim();
+      if (!rawSrc) return;
+      const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+      if (rect && rect.width < 24 && rect.height < 24) return;
+      const touch = event.touches[0];
+      startX = touch.clientX;
+      startY = touch.clientY;
+      targetImg = el;
+      timer = setTimeout(() => {
+        const img = targetImg;
+        cancel();
+        if (!img || !img.isConnected) return;
+        suppressClickUntil = Date.now() + 600;
+        emitImageAction(img);
+      }, HOLD_MS);
+    }, { capture: true, passive: true });
+
+    document.addEventListener('touchmove', (event) => {
+      if (!timer) return;
+      if (!event.touches || event.touches.length !== 1) { cancel(); return; }
+      const t = event.touches[0];
+      if (Math.hypot(t.clientX - startX, t.clientY - startY) > MOVE_LIMIT_PX) cancel();
+    }, { capture: true, passive: true });
+
+    document.addEventListener('touchend', cancel, { capture: true, passive: true });
+    document.addEventListener('touchcancel', cancel, { capture: true, passive: true });
+    window.addEventListener('scroll', cancel, { capture: true, passive: true });
+    document.addEventListener('click', (event) => {
+      if (Date.now() < suppressClickUntil) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    }, true);
+  })();
+
   // ---- native → page commands (Live Activity actions, deep-link, edge swipe) ----
   window.__pocketRisuStopGeneration = (jobId) => {
     if (typeof jobId !== 'string' || !jobId) return;
@@ -818,6 +966,12 @@ enum BridgeScript {
     if (jobId.startsWith('chat:')) {
       window.dispatchEvent(new CustomEvent('pocketrisu:open-chat', { detail: { id: jobId.slice(5) } }));
     }
+  };
+  window.__pocketRisuOpenChar = (chaId, chatId) => {
+    const safeChaId = typeof chaId === 'string' ? chaId : '';
+    const safeChatId = typeof chatId === 'string' ? chatId : '';
+    if (!safeChaId && !safeChatId) return;
+    window.dispatchEvent(new CustomEvent('pocketrisu:open-char', { detail: { chaId: safeChaId, chatId: safeChatId } }));
   };
   window.__pocketRisuRerollGeneration = (jobId) => {
     if (typeof jobId !== 'string' || !jobId) return;
