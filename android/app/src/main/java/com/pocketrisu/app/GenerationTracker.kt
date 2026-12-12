@@ -83,12 +83,14 @@ object GenerationTracker {
         var preview = ""
         var avatarBitmap: Bitmap? = null
         var thoughtChars = 0
+        var thoughtPreview = ""
         var countUnit = "자"
         var pmSpeed: Int? = null
         var toolName = ""
         var retryInfo = ""
         var liveModel = ""
         var recovering = false
+        val startedElapsedRealtime = SystemClock.elapsedRealtime()
         var firstTextAt = 0L
         var lastEvent = SystemClock.elapsedRealtime()
         var lastPushed = 0L
@@ -114,6 +116,7 @@ object GenerationTracker {
     /** The system drops bursts of updates anyway; once a second is plenty. */
     private const val MIN_PUSH_INTERVAL_MS = 1000L
     private const val PREVIEW_CHARS = 200
+    private const val THOUGHT_PREVIEW_CHARS = 120
     private const val AVATAR_SIZE_PX = 128
     private const val MAX_AVATAR_BASE64_LEN = 64 * 1024
 
@@ -135,6 +138,7 @@ object GenerationTracker {
     private var foregroundId: Int? = null
 
     val isRunning: Boolean get() = jobs.isNotEmpty()
+    val activeJobCount: Int get() = jobs.size
 
     fun init(context: Context) {
         app = context.applicationContext
@@ -163,6 +167,7 @@ object GenerationTracker {
                 explicitPhase = msg.optString("phase"),
                 liveModel = msg.optString("model"),
                 thoughtChars = msg.optInt("thoughtChars", 0),
+                thoughtPreview = msg.optString("thoughtPreview"),
                 countUnit = msg.optString("countUnit"),
                 pmSpeed = if (msg.has("speed") && !msg.isNull("speed")) {
                     msg.optInt("speed", -1).takeIf { it > 0 }
@@ -305,6 +310,7 @@ object GenerationTracker {
         explicitPhase: String = "",
         liveModel: String = "",
         thoughtChars: Int = 0,
+        thoughtPreview: String = "",
         countUnit: String = "",
         pmSpeed: Int? = null,
         toolName: String = "",
@@ -320,6 +326,10 @@ object GenerationTracker {
         job.chars = chars
         job.preview = clip(preview)
         if (thoughtChars > 0) job.thoughtChars = thoughtChars
+        val cleanedThought = flatten(thoughtPreview)
+        if (cleanedThought.isNotEmpty()) {
+            job.thoughtPreview = cleanedThought.takeLast(THOUGHT_PREVIEW_CHARS)
+        }
         if (countUnit.isNotEmpty()) job.countUnit = countUnit
         job.pmSpeed = pmSpeed
         job.toolName = toolName.trim()
@@ -490,14 +500,31 @@ object GenerationTracker {
             else -> "응답을 기다리는 중이에요…"
         }
         val showPreview = !hidePreview && (job.phase == Phase.WRITING || (job.phase == Phase.EXTRAS && preview.isNotEmpty()))
+        val showThoughtPreview = !hidePreview &&
+            job.phase == Phase.THINKING &&
+            AppSettings.isShowThoughtPreview(app) &&
+            job.thoughtPreview.isNotEmpty()
+        val thoughtSnippet = if (showThoughtPreview) {
+            val flat = flatten(job.thoughtPreview)
+            if (flat.length > 100) "💭 …${flat.takeLast(99)}" else "💭 $flat"
+        } else {
+            ""
+        }
         val metricsLine = buildMetricsLine(job, hidePreview)
         val collapsedSource = when {
             showPreview && preview.isNotEmpty() -> preview
             metricsLine.isNotEmpty() -> metricsLine
+            thoughtSnippet.isNotEmpty() -> thoughtSnippet
             else -> stageMessage
         }
         val collapsedBody = if (collapsedSource.length > 80) "…${collapsedSource.takeLast(79)}" else collapsedSource
-        val expandedBody = buildExpandedBody(job, stageMessage, metricsLine, if (showPreview) preview else "")
+        val expandedBody = buildExpandedBody(
+            job = job,
+            stageMessage = stageMessage,
+            metricsLine = metricsLine,
+            preview = if (showPreview) preview else "",
+            thoughtSnippet = thoughtSnippet,
+        )
         val displayTitle = if (hidePreview) "" else job.title
         val title = if (displayTitle.isNotEmpty()) "$displayTitle · ${job.phase.title}" else job.phase.title
         val sub = buildSubText(job, hidePreview)
@@ -583,6 +610,7 @@ object GenerationTracker {
         stageMessage: String,
         metricsLine: String,
         preview: String,
+        thoughtSnippet: String = "",
     ): String = buildString {
         append(pipelineLine(job.phase))
         if (metricsLine.isNotEmpty()) {
@@ -592,6 +620,9 @@ object GenerationTracker {
         if (preview.isNotEmpty()) {
             append('\n')
             append(preview)
+        } else if (thoughtSnippet.isNotEmpty()) {
+            append('\n')
+            append(thoughtSnippet)
         } else if (metricsLine.isEmpty()) {
             append('\n')
             append(stageMessage)
@@ -655,7 +686,18 @@ object GenerationTracker {
         if (!canNotify()) return
         val hidePreview = AppLock.shouldHideNotificationPreview(app)
         val tail = if (hidePreview) "" else flatten(job.preview)
-        val body = if (tail.isEmpty()) "탭해서 확인하세요." else tail.takeLast(160)
+        val summaryLine = if (phase == Phase.DONE) buildCompletionSummary(job) else ""
+        val collapsedBody = when {
+            tail.isNotEmpty() -> tail.takeLast(160)
+            summaryLine.isNotEmpty() -> summaryLine
+            else -> "탭해서 확인하세요."
+        }
+        val expandedBody = when {
+            summaryLine.isNotEmpty() && tail.isNotEmpty() -> "$summaryLine\n${tail.takeLast(160)}"
+            summaryLine.isNotEmpty() -> summaryLine
+            tail.isNotEmpty() -> tail.takeLast(160)
+            else -> "탭해서 확인하세요."
+        }
         val statusLabel = if (phase == Phase.DONE) "응답 완료" else "생성 실패"
         val displayTitle = if (hidePreview) "" else job.title
         val title = if (displayTitle.isNotEmpty()) "$displayTitle · $statusLabel" else statusLabel
@@ -669,8 +711,8 @@ object GenerationTracker {
             .setSmallIcon(R.drawable.ic_stat_cube)
             .setContentTitle(title)
             .setSubText(subParts.joinToString(" · "))
-            .setContentText(body)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setContentText(collapsedBody)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(expandedBody))
             .setColor(phase.tint)
             .setAutoCancel(true)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
@@ -684,6 +726,47 @@ object GenerationTracker {
         } catch (e: SecurityException) {
             Log.w(TAG, "notify refused", e)
         }
+    }
+
+    private fun buildCompletionSummary(job: Job): String {
+        val monotonicMs = (SystemClock.elapsedRealtime() - job.startedElapsedRealtime).coerceAtLeast(0L)
+        val wallMs = (System.currentTimeMillis() - job.startedAt).coerceAtLeast(0L)
+        val elapsedMs = maxOf(monotonicMs, wallMs)
+        val elapsedSec = elapsedMs / 1000.0
+        val durationText = if (elapsedSec >= 60.0) {
+            val mins = (elapsedSec / 60.0).toInt()
+            val secs = (elapsedSec % 60.0).toInt()
+            "${mins}분 ${secs}초"
+        } else {
+            String.format(Locale.ROOT, "%.1f초", elapsedSec.coerceAtLeast(0.1))
+        }
+        val parts = mutableListOf<String>()
+        parts.add("⏱ $durationText")
+        if (job.thoughtChars > 0) {
+            parts.add("추론 ${formatCount(job.thoughtChars, job.countUnit)}")
+        }
+        if (job.chars > 0) {
+            parts.add("출력 ${formatCount(job.chars, job.countUnit)}")
+        }
+        resolveAverageSpeedText(job, elapsedMs)?.let { parts.add("평균 $it") }
+        return parts.joinToString(" · ")
+    }
+
+    private fun resolveAverageSpeedText(job: Job, totalElapsedMs: Long): String? {
+        val isTokens = isTokenUnit(job.countUnit)
+        val unitLabel = if (isTokens) "t/s" else "자/초"
+        if (job.chars > 0) {
+            val streamMs = if (job.firstTextAt > 0L) {
+                (SystemClock.elapsedRealtime() - job.firstTextAt).coerceAtLeast(250L)
+            } else {
+                totalElapsedMs.coerceAtLeast(250L)
+            }
+            val rate = (job.chars * 1000L / streamMs).toInt()
+            if (rate > 0) return "$rate$unitLabel"
+        }
+        val pm = job.pmSpeed
+        if (pm != null && pm > 0) return "$pm$unitLabel"
+        return null
     }
 
     private fun openApp(jobId: String, requestCode: Int): PendingIntent {

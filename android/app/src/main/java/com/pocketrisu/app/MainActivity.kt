@@ -10,9 +10,13 @@ import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Debug
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
@@ -20,6 +24,7 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -36,6 +41,8 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import android.text.InputType
@@ -50,10 +57,13 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import org.json.JSONObject
+import kotlin.math.hypot
 
 class MainActivity : ComponentActivity() {
     companion object {
         const val EXTRA_SKIP_LOCK_ONCE = "skip_lock_once"
+        const val EXTRA_OPEN_CHA_ID = "open_cha_id"
+        const val EXTRA_OPEN_CHAT_ID = "open_chat_id"
         private const val TAG = "PocketRisu"
         private const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
         private const val BACK_PRESS_WINDOW_MS = 2000L
@@ -73,14 +83,27 @@ class MainActivity : ComponentActivity() {
     private var popupOverlay: LinearLayout? = null
     private var popupWebView: WebView? = null
     private var lockOverlay: PinLockView? = null
+    private var quickUtilityDialog: AlertDialog? = null
     private var pageLoadFailed = false
+    private var pageLoaded = false
     private var pendingOpenJobId: String? = null
+    private var pendingOpenChar: Pair<String, String>? = null
     private var lastBackPressedAt = 0L
     private var settings: AppSettings? = null
     private var skipNextLock = false
     private var needsLockOnResume = false
     private var launchedUpdateCheckPending = true
     private lateinit var downloads: Downloads
+
+    // 3-finger simultaneous tap gesture detector state
+    private var threeFingerArmed = false
+    private var threeFingerTriggered = false
+    private var threeFingerFirstDownAt = 0L
+    private var threeFingerArmedAt = 0L
+    private var threeFingerMaxPointers = 0
+    private val threeFingerIds = IntArray(3) { -1 }
+    private val threeFingerStartX = FloatArray(3)
+    private val threeFingerStartY = FloatArray(3)
 
     private var fileCallback: ValueCallback<Array<Uri>>? = null
     private var pendingPermission: PermissionRequest? = null
@@ -158,7 +181,7 @@ class MainActivity : ComponentActivity() {
         GenerationTracker.onRunningChanged = { running -> applyRendererPriority(running) }
         GenerationTracker.onStopRequested = { jobId -> stopJobInPage(jobId) }
         GenerationTracker.onRerollRequested = { jobId -> rerollJobInPage(jobId) }
-        pendingOpenJobId = intent?.getStringExtra(GenerationTracker.EXTRA_OPEN_JOB_ID)
+        handleIncomingIntent(intent)
 
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -223,14 +246,25 @@ class MainActivity : ComponentActivity() {
             skipNextLock = true
             needsLockOnResume = false
         }
-        val jobId = intent.getStringExtra(GenerationTracker.EXTRA_OPEN_JOB_ID)
-        if (!jobId.isNullOrEmpty()) openChatInPage(jobId)
+        handleIncomingIntent(intent)
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (lockOverlay == null && popupOverlay == null && webView != null && quickUtilityDialog?.isShowing != true) {
+            observeThreeFingerTap(ev)
+        } else if (ev.actionMasked == MotionEvent.ACTION_DOWN || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
+            threeFingerArmed = false
+            threeFingerMaxPointers = 0
+        }
+        return super.dispatchTouchEvent(ev)
     }
 
     override fun onDestroy() {
         GenerationTracker.onRunningChanged = null
         GenerationTracker.onStopRequested = null
         GenerationTracker.onRerollRequested = null
+        quickUtilityDialog?.dismiss()
+        quickUtilityDialog = null
         closePopup()
         dismissLockOverlay()
         downloads.shutdown()
@@ -300,6 +334,7 @@ class MainActivity : ComponentActivity() {
         val wv = createWebView(url, s.strongKeepAlive)
         webView = wv
         pageLoadFailed = false
+        pageLoaded = false
         container.addView(wv, FrameLayout.LayoutParams(MATCH, MATCH))
         val overlay = createErrorOverlay()
         errorOverlay = overlay
@@ -335,6 +370,14 @@ class MainActivity : ComponentActivity() {
             WebViewCompat.addWebMessageListener(wv, "pocketrisu", setOf(origin)) { _, message, _, isMainFrame, _ ->
                 if (!isMainFrame) return@addWebMessageListener
                 val json = try { JSONObject(message.data ?: return@addWebMessageListener) } catch (e: Exception) { return@addWebMessageListener }
+                if (json.optString("type") == "recent-chats") {
+                    val items = json.optJSONArray("items")
+                    if (items != null) {
+                        RecentChatsWidgetProvider.saveCachedChats(applicationContext, items.toString())
+                        RecentChatsWidgetProvider.requestUpdate(applicationContext)
+                    }
+                    return@addWebMessageListener
+                }
                 if (!downloads.handle(json)) GenerationTracker.handle(json)
             }
             // Download-only channel for sandboxed V3 plugin iframes (opaque `null` origin,
@@ -373,6 +416,7 @@ class MainActivity : ComponentActivity() {
 
             override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
                 pageLoadFailed = false
+                pageLoaded = false
                 if (!documentStart && url != null && AppSettings.originOf(Uri.parse(url)) == origin) {
                     view.evaluateJavascript(script, null)
                 }
@@ -380,11 +424,21 @@ class MainActivity : ComponentActivity() {
 
             override fun onPageFinished(view: WebView, url: String?) {
                 if (!pageLoadFailed) {
+                    pageLoaded = true
                     errorOverlay?.visibility = View.GONE
                     val jobId = pendingOpenJobId
                     if (!jobId.isNullOrEmpty()) {
                         pendingOpenJobId = null
                         openChatInPage(jobId)
+                    }
+                    val charTarget = pendingOpenChar
+                    if (charTarget != null) {
+                        pendingOpenChar = null
+                        view.postDelayed({
+                            if (webView === view) {
+                                openCharInPage(charTarget.first, charTarget.second)
+                            }
+                        }, 300L)
                     }
                 }
             }
@@ -621,7 +675,7 @@ class MainActivity : ComponentActivity() {
 
     private fun openChatInPage(jobId: String) {
         val wv = webView
-        if (wv == null) {
+        if (wv == null || !pageLoaded) {
             pendingOpenJobId = jobId
             return
         }
@@ -629,6 +683,368 @@ class MainActivity : ComponentActivity() {
             "window.__pocketRisuOpenChat && window.__pocketRisuOpenChat(${JSONObject.quote(jobId)})",
             null,
         )
+    }
+
+    private fun openCharInPage(chaId: String, chatId: String) {
+        val wv = webView
+        if (wv == null || !pageLoaded) {
+            pendingOpenChar = chaId to chatId
+            return
+        }
+        wv.evaluateJavascript(
+            "window.__pocketRisuOpenChar && window.__pocketRisuOpenChar(${JSONObject.quote(chaId)}, ${JSONObject.quote(chatId)})",
+            null,
+        )
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        val extraJobId = intent.getStringExtra(GenerationTracker.EXTRA_OPEN_JOB_ID)
+        if (!extraJobId.isNullOrEmpty()) {
+            openChatInPage(extraJobId)
+        }
+        val extraChaId = intent.getStringExtra(EXTRA_OPEN_CHA_ID)
+        if (!extraChaId.isNullOrEmpty()) {
+            val extraChatId = intent.getStringExtra(EXTRA_OPEN_CHAT_ID).orEmpty()
+            openCharInPage(extraChaId, extraChatId)
+            return
+        }
+        val data = intent.data ?: return
+        if (!data.scheme.equals("pocketrisu", ignoreCase = true)) return
+        when (data.host?.lowercase()) {
+            "open-char" -> {
+                val chaId = data.getQueryParameter("chaId")?.trim().orEmpty()
+                if (chaId.isNotEmpty()) {
+                    val chatId = data.getQueryParameter("chatId")?.trim().orEmpty()
+                    openCharInPage(chaId, chatId)
+                }
+            }
+            "open" -> {
+                val jobId = data.getQueryParameter("jobId")?.trim().orEmpty()
+                if (jobId.isNotEmpty() && extraJobId.isNullOrEmpty()) {
+                    openChatInPage(jobId)
+                }
+            }
+            "reroll" -> {
+                val jobId = data.getQueryParameter("jobId")?.trim().orEmpty()
+                if (jobId.isNotEmpty()) {
+                    rerollJobInPage(jobId)
+                }
+            }
+        }
+    }
+
+    private fun observeThreeFingerTap(ev: MotionEvent) {
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                threeFingerArmed = false
+                threeFingerTriggered = false
+                threeFingerFirstDownAt = ev.eventTime
+                threeFingerArmedAt = 0L
+                threeFingerMaxPointers = 1
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                val count = ev.pointerCount
+                if (count > threeFingerMaxPointers) threeFingerMaxPointers = count
+                if (count == 3 && !threeFingerArmed && !threeFingerTriggered &&
+                    (ev.eventTime - threeFingerFirstDownAt) <= 350L
+                ) {
+                    threeFingerArmed = true
+                    threeFingerArmedAt = ev.eventTime
+                    for (i in 0 until 3) {
+                        threeFingerIds[i] = ev.getPointerId(i)
+                        threeFingerStartX[i] = ev.getX(i)
+                        threeFingerStartY[i] = ev.getY(i)
+                    }
+                } else if (count > 3) {
+                    threeFingerArmed = false
+                }
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (threeFingerArmed) {
+                    val maxMovePx = 28f * resources.displayMetrics.density
+                    for (i in 0 until 3) {
+                        val idx = ev.findPointerIndex(threeFingerIds[i])
+                        if (idx >= 0) {
+                            val dist = hypot(
+                                (ev.getX(idx) - threeFingerStartX[i]).toDouble(),
+                                (ev.getY(idx) - threeFingerStartY[i]).toDouble(),
+                            )
+                            if (dist > maxMovePx) {
+                                threeFingerArmed = false
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+            MotionEvent.ACTION_UP -> {
+                if (threeFingerArmed && !threeFingerTriggered &&
+                    threeFingerMaxPointers == 3 &&
+                    (ev.eventTime - threeFingerArmedAt) <= 450L
+                ) {
+                    threeFingerTriggered = true
+                    threeFingerArmed = false
+                    rootFrame.post {
+                        if (!isFinishing && !isDestroyed) showQuickUtilityDialog()
+                    }
+                }
+                threeFingerArmed = false
+                threeFingerMaxPointers = 0
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                threeFingerArmed = false
+                threeFingerMaxPointers = 0
+            }
+        }
+    }
+
+    private fun showQuickUtilityDialog() {
+        quickUtilityDialog?.dismiss()
+        val density = resources.displayMetrics.density
+        fun dp(v: Int) = (v * density).toInt()
+
+        val cardBg = GradientDrawable().apply {
+            setColor(0xFF161820.toInt())
+            cornerRadius = dp(20).toFloat()
+            setStroke(dp(1), 0xFF2A2D3A.toInt())
+        }
+        val sectionBg = GradientDrawable().apply {
+            setColor(0xFF1E222E.toInt())
+            cornerRadius = dp(12).toFloat()
+        }
+
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardBg
+            setPadding(dp(18), dp(18), dp(18), dp(16))
+        }
+
+        content.addView(TextView(this).apply {
+            text = "PocketRisu 빠른 도구"
+            textSize = 17f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+        })
+        content.addView(TextView(this).apply {
+            text = "3손가락 탭으로 언제든 열 수 있어요"
+            textSize = 12f
+            setTextColor(0xFF9CA3AF.toInt())
+            setPadding(0, dp(2), 0, dp(12))
+        })
+
+        // Diagnostics card
+        val serverHost = settings?.serverUrl?.let { uri ->
+            val h = uri.host.orEmpty()
+            if (uri.port != -1) "$h:${uri.port}" else h
+        }.takeUnless { it.isNullOrBlank() } ?: "미설정"
+        val activeJobs = GenerationTracker.activeJobCount
+        val rt = Runtime.getRuntime()
+        val jvmMb = ((rt.totalMemory() - rt.freeMemory()) / (1024L * 1024L)).coerceAtLeast(0L)
+        val nativeMb = (Debug.getNativeHeapAllocatedSize() / (1024L * 1024L)).coerceAtLeast(0L)
+        val pssMb = try {
+            val mi = Debug.MemoryInfo()
+            Debug.getMemoryInfo(mi)
+            mi.totalPss / 1024
+        } catch (_: Throwable) {
+            -1
+        }
+        val memText = if (pssMb >= 0) {
+            "JVM ${jvmMb}MB · Native ${nativeMb}MB · PSS ${pssMb}MB"
+        } else {
+            "JVM ${jvmMb}MB · Native ${nativeMb}MB"
+        }
+
+        val diagBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = sectionBg
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            addView(diagLine("서버", serverHost))
+            addView(diagLine("활성 생성", if (activeJobs > 0) "${activeJobs}건 진행 중" else "없음 (0)"))
+            addView(diagLine("메모리", memText))
+        }
+        content.addView(diagBox, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = dp(14)
+        })
+
+        // Live toggles
+        content.addView(TextView(this).apply {
+            text = "빠른 토글"
+            textSize = 12f
+            setTextColor(0xFF8B7CF6.toInt())
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(0, 0, 0, dp(6))
+        })
+
+        val togglesBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(0xFF1E222E.toInt())
+                cornerRadius = dp(12).toFloat()
+            }
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+        }
+        togglesBox.addView(
+            quickToggleRow("추론 1줄 미리보기", AppSettings.isShowThoughtPreview(this)) { checked ->
+                AppSettings.setShowThoughtPreview(this, checked)
+                settings = AppSettings.load(this)
+            }
+        )
+        togglesBox.addView(
+            quickToggleRow("햅틱 진동", AppSettings.isHapticsEnabled(this)) { checked ->
+                AppSettings.setHapticsEnabled(this, checked)
+                settings = AppSettings.load(this)
+            }
+        )
+        togglesBox.addView(
+            quickToggleRow("Web Audio 강력 유지", AppSettings.isStrongKeepAlive(this)) { checked ->
+                AppSettings.setStrongKeepAlive(this, checked)
+                settings = AppSettings.load(this)
+                webView?.evaluateJavascript(
+                    "window.__pocketRisuSetStrongKeepAlive && window.__pocketRisuSetStrongKeepAlive($checked)",
+                    null,
+                )
+            }
+        )
+        content.addView(togglesBox, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = dp(14)
+        })
+
+        // Quick actions
+        content.addView(TextView(this).apply {
+            text = "빠른 작업"
+            textSize = 12f
+            setTextColor(0xFF8B7CF6.toInt())
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(0, 0, 0, dp(8))
+        })
+
+        var dialogRef: AlertDialog? = null
+        val actionsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(quickActionButton("새로고침", dp(8)) {
+                dialogRef?.dismiss()
+                val wv = webView
+                if (wv != null) wv.reload() else showPage()
+            })
+            addView(quickActionButton("웹 캐시 정리 (로그인 유지)", dp(8)) {
+                webView?.clearCache(true)
+                Toast.makeText(this@MainActivity, "웹 캐시를 정리했어요. (쿠키·저장소 유지)", Toast.LENGTH_SHORT).show()
+                dialogRef?.dismiss()
+            })
+            addView(quickActionButton("전체 설정 열기", 0) {
+                dialogRef?.dismiss()
+                openSettingsActivity()
+            })
+        }
+        content.addView(actionsRow, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        val closeBtn = Button(this).apply {
+            text = "닫기"
+            isAllCaps = false
+            setTextColor(0xFF9CA3AF.toInt())
+            background = GradientDrawable().apply {
+                setColor(Color.TRANSPARENT)
+                cornerRadius = dp(10).toFloat()
+            }
+            setOnClickListener { dialogRef?.dismiss() }
+        }
+        content.addView(closeBtn, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(8)
+        })
+
+        val wrapper = FrameLayout(this).apply {
+            setPadding(dp(12), dp(12), dp(12), dp(16))
+            addView(ScrollView(this@MainActivity).apply {
+                addView(content)
+            }, FrameLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+
+        val dialog = AlertDialog.Builder(this)
+            .setView(wrapper)
+            .create()
+        dialogRef = dialog
+        dialog.setOnDismissListener {
+            if (quickUtilityDialog === dialog) quickUtilityDialog = null
+        }
+        dialog.show()
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setGravity(Gravity.BOTTOM)
+            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+        quickUtilityDialog = dialog
+    }
+
+    private fun diagLine(label: String, value: String): LinearLayout {
+        val density = resources.displayMetrics.density
+        val padV = (3 * density).toInt()
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, padV, 0, padV)
+            addView(TextView(context).apply {
+                text = label
+                textSize = 12f
+                setTextColor(0xFF9CA3AF.toInt())
+            }, LinearLayout.LayoutParams((72 * density).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(TextView(context).apply {
+                text = value
+                textSize = 12f
+                setTextColor(0xFFF3F4F6.toInt())
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        }
+    }
+
+    private fun quickToggleRow(label: String, initial: Boolean, onChanged: (Boolean) -> Unit): LinearLayout {
+        val density = resources.displayMetrics.density
+        val padV = (6 * density).toInt()
+        val stateBadge = TextView(this).apply {
+            text = if (initial) "ON" else "OFF"
+            textSize = 11f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(if (initial) 0xFF34D399.toInt() else 0xFF6B7280.toInt())
+            setPadding(0, 0, (8 * density).toInt(), 0)
+        }
+        val sw = Switch(this).apply {
+            isChecked = initial
+            setOnCheckedChangeListener { _, checked ->
+                stateBadge.text = if (checked) "ON" else "OFF"
+                stateBadge.setTextColor(if (checked) 0xFF34D399.toInt() else 0xFF6B7280.toInt())
+                onChanged(checked)
+            }
+        }
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, padV, 0, padV)
+            addView(TextView(context).apply {
+                text = label
+                textSize = 14f
+                setTextColor(0xFFF3F4F6.toInt())
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(stateBadge)
+            addView(sw)
+        }
+    }
+
+    private fun quickActionButton(label: String, bottomMarginPx: Int, onClick: () -> Unit): Button {
+        val density = resources.displayMetrics.density
+        val radius = 12f * density
+        return Button(this).apply {
+            text = label
+            textSize = 14f
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                setColor(0xFF262B3D.toInt())
+                cornerRadius = radius
+                setStroke((1 * density).toInt(), 0xFF373D54.toInt())
+            }
+            layoutParams = LinearLayout.LayoutParams(MATCH, (44 * density).toInt()).apply {
+                bottomMargin = bottomMarginPx
+            }
+            setOnClickListener { onClick() }
+        }
     }
 
     private fun showPopupWebView(popup: WebView) {
@@ -674,6 +1090,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun destroyWebView() {
+        pageLoaded = false
         val wv = webView ?: return
         webView = null
         container.removeView(wv)

@@ -236,12 +236,20 @@
     };
     return {
       isRunning: running,
+      stop,
       update() {
-        if (!window.__pocketRisuStrongKeepAlive) return;
+        if (!window.__pocketRisuStrongKeepAlive) {
+          try { stop(); } catch (e) {}
+          return;
+        }
         try { running() ? start() : stop(); } catch (e) {}
       }
     };
   })();
+  window.__pocketRisuSetStrongKeepAlive = (enabled) => {
+    window.__pocketRisuStrongKeepAlive = !!enabled;
+    try { keepAlive.update(); } catch (e) {}
+  };
 
   // ---- background rAF fallback while generating ----
   // PocketRisu coalesces streaming chunks through requestAnimationFrame, which
@@ -309,6 +317,9 @@
         avatar: typeof d.avatar === 'string' ? d.avatar : '',
       });
     } else if (d.type === 'progress') {
+      const thoughtPreview = typeof d.thoughtPreview === 'string'
+        ? d.thoughtPreview.replace(/\s+/g, ' ').trim().slice(-120)
+        : '';
       post({
         type: 'progress',
         jobId,
@@ -320,6 +331,7 @@
         phase: typeof d.phase === 'string' ? d.phase : '',
         model: typeof d.model === 'string' ? d.model : '',
         thoughtChars: Number(d.thoughtChars) || 0,
+        thoughtPreview,
         countUnit: typeof d.countUnit === 'string' ? d.countUnit : '',
         speed: typeof d.speed === 'number' && Number.isFinite(d.speed) ? d.speed : null,
         toolName: typeof d.toolName === 'string' ? d.toolName : '',
@@ -338,6 +350,21 @@
       });
     }
     keepAlive.update();
+  });
+
+  // ---- recent chats sync for home screen widget (Bridge Protocol v2.1) ----
+  window.addEventListener('pocketrisu:recent-chats', (event) => {
+    const d = event && event.detail;
+    const rawItems = Array.isArray(d) ? d : (d && Array.isArray(d.items) ? d.items : null);
+    if (!rawItems) return;
+    const items = rawItems.slice(0, 8).map((it) => ({
+      chaId: it && typeof it.chaId === 'string' ? it.chaId : '',
+      chatId: it && typeof it.chatId === 'string' ? it.chatId : '',
+      name: it && typeof it.name === 'string' ? it.name.slice(0, 80) : '',
+      chatName: it && typeof it.chatName === 'string' ? it.chatName.slice(0, 80) : '',
+      lastInteraction: it && typeof it.lastInteraction === 'number' && Number.isFinite(it.lastInteraction) ? it.lastInteraction : 0,
+    })).filter((it) => it.chaId);
+    post({ type: 'recent-chats', items });
   });
 
   // ---- fetch hook ----
@@ -537,11 +564,13 @@
       const thoughtEl = pmThinkingEl || bodyEl.querySelector('details');
       const hasThoughts = !!thoughtEl;
       let thoughtLen = 0;
+      let thoughtText = '';
       if (thoughtEl) {
         try {
           const tClone = thoughtEl.cloneNode(true);
           tClone.querySelectorAll('summary, script, style').forEach((n) => n.remove());
-          thoughtLen = (tClone.textContent || '').replace(/\s+/g, ' ').trim().length;
+          thoughtText = (tClone.textContent || '').replace(/\s+/g, ' ').trim();
+          thoughtLen = thoughtText.length;
         } catch (e) {}
       }
       let text = '';
@@ -553,7 +582,7 @@
       let name = '';
       const nameEl = best.querySelector('span.text-lg, span.text-xl');
       if (nameEl) name = (nameEl.textContent || '').trim();
-      return { idx: bestIdx, text, name, hasThoughts, thoughtLen, hasError };
+      return { idx: bestIdx, text, name, hasThoughts, thoughtLen, thoughtText, hasError };
     };
 
     const readCharacterAvatar = () => {
@@ -634,7 +663,8 @@
         ? 4
         : ((chars > 0 || thinking || phase === 'tool' || phase === 'writing') && rawStage < 3 ? 3 : rawStage);
 
-      const sig = [chars, stage, phase, thinking, extras, thoughtChars, countUnit, speed || 0, toolName, retryInfo, model].join('|');
+      const thoughtPreview = (isNewMsg && latest.thoughtText) ? latest.thoughtText.slice(-120) : '';
+      const sig = [chars, stage, phase, thinking, extras, thoughtChars, thoughtPreview.slice(-32), countUnit, speed || 0, toolName, retryInfo, model].join('|');
       if (!force && sig === active.lastSig) return;
       active.lastSig = sig;
       active.lastThoughtChars = thoughtChars;
@@ -650,6 +680,7 @@
         phase,
         model,
         thoughtChars,
+        thoughtPreview,
         countUnit,
         speed,
         toolName,
@@ -767,6 +798,12 @@
     if (jobId.startsWith('chat:')) {
       window.dispatchEvent(new CustomEvent('pocketrisu:open-chat', { detail: { id: jobId.slice(5) } }));
     }
+  };
+  window.__pocketRisuOpenChar = (chaId, chatId) => {
+    if (typeof chaId !== 'string' || !chaId) return;
+    window.dispatchEvent(new CustomEvent('pocketrisu:open-char', {
+      detail: { chaId, chatId: typeof chatId === 'string' ? chatId : '' },
+    }));
   };
   window.__pocketRisuRerollGeneration = (jobId) => {
     const raw = typeof jobId === 'string' ? jobId : '';

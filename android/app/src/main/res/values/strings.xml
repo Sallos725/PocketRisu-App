@@ -1,4 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="shortcut_settings">설정</string>
+    <string name="widget_recent_chats_label">PocketRisu 최근 채팅</string>
+    <string name="widget_recent_chats_title">PocketRisu 최근 채팅</string>
+    <string name="widget_recent_chats_description">최근 대화한 캐릭터와 채팅으로 바로 이동합니다.</string>
+    <string name="widget_recent_chats_empty">앱을 열어 최근 채팅을 동기화하세요</string>
+    <string name="widget_refresh">새로고침</string>
 </resources>

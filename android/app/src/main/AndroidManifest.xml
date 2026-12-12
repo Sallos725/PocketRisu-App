@@ -36,6 +36,12 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="pocketrisu" />
+            </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity>
 
@@ -64,6 +70,19 @@
         <receiver
             android:name=".GenerationActionReceiver"
             android:exported="false" />
+
+        <receiver
+            android:name=".RecentChatsWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_recent_chats_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.pocketrisu.app.WIDGET_REFRESH_RECENT" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_recent_chats_info" />
+        </receiver>
 
         <provider
             android:name="androidx.core.content.FileProvider"
