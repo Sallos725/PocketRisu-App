@@ -171,7 +171,7 @@ final class MacServerStore: ObservableObject {
         }
     }
 
-    static func parseServer(_ input: String) -> URL? {
+    nonisolated static func parseServer(_ input: String) -> URL? {
         var raw = input.trimmingCharacters(in: .whitespacesAndNewlines)
         if raw.isEmpty { return nil }
         if !raw.contains("://") {
@@ -191,7 +191,7 @@ final class MacServerStore: ObservableObject {
         return url
     }
 
-    static func defaultProfileName(for url: URL) -> String {
+    nonisolated static func defaultProfileName(for url: URL) -> String {
         let host = url.host ?? "PocketRisu"
         if host.lowercased().contains("risuai.xyz") {
             return "원본 RisuAI"
