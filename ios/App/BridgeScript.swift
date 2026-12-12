@@ -915,6 +915,7 @@ enum BridgeScript {
       if (!event.touches || event.touches.length !== 1) return;
       const el = event.target && event.target.closest ? event.target.closest('img') : null;
       if (!el) return;
+      if (el.closest && el.closest('.rs-sidebar, .sidebar-avatar, .sidebar-touch-target')) return;
       const rawSrc = (el.currentSrc || el.getAttribute('src') || el.src || '').trim();
       if (!rawSrc) return;
       const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
