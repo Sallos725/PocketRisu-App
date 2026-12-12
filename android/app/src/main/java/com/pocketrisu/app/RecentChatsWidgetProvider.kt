@@ -17,9 +17,9 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /**
- * Home screen widget showing up to 4 recent characters/chats.
- * Automatically synced from WebView `recent-chats` bridge events and optionally
- * refreshed in the background via `GET <serverUrl>/api/widget/recent?limit=4`.
+ * Home screen widget showing up to 4 recent characters/chats with per-widget
+ * visual customization (background opacity 0..100%, themes, text tone, corners,
+ * glass border, row cards, header/subtitle toggles).
  */
 class RecentChatsWidgetProvider : AppWidgetProvider() {
 
@@ -55,6 +55,13 @@ class RecentChatsWidgetProvider : AppWidgetProvider() {
         }
     }
 
+    override fun onDeleted(context: Context, appWidgetIds: IntArray) {
+        super.onDeleted(context, appWidgetIds)
+        for (id in appWidgetIds) {
+            WidgetAppearance.delete(context, id)
+        }
+    }
+
     private fun refreshFromServer(context: Context, appWidgetIds: IntArray) {
         val appCtx = context.applicationContext
         val pendingResult = goAsync()
@@ -83,6 +90,7 @@ class RecentChatsWidgetProvider : AppWidgetProvider() {
         private const val HTTP_TIMEOUT_MS = 5000
 
         private val ROW_IDS = intArrayOf(R.id.row_0, R.id.row_1, R.id.row_2, R.id.row_3)
+        private val ROW_BG_IDS = intArrayOf(R.id.row_0_bg, R.id.row_1_bg, R.id.row_2_bg, R.id.row_3_bg)
         private val ROW_NAME_IDS = intArrayOf(R.id.row_0_name, R.id.row_1_name, R.id.row_2_name, R.id.row_3_name)
         private val ROW_CHAT_IDS = intArrayOf(R.id.row_0_chat, R.id.row_1_chat, R.id.row_2_chat, R.id.row_3_chat)
 
@@ -111,6 +119,13 @@ class RecentChatsWidgetProvider : AppWidgetProvider() {
             }
         }
 
+        fun requestUpdateForIds(context: Context, appWidgetIds: IntArray) {
+            if (appWidgetIds.isEmpty()) return
+            val appCtx = context.applicationContext
+            val mgr = AppWidgetManager.getInstance(appCtx)
+            updateWidgets(appCtx, mgr, appWidgetIds)
+        }
+
         private fun updateWidgets(
             context: Context,
             appWidgetManager: AppWidgetManager,
@@ -129,6 +144,24 @@ class RecentChatsWidgetProvider : AppWidgetProvider() {
             items: List<RecentChatItem>,
         ): RemoteViews {
             val views = RemoteViews(context.packageName, R.layout.widget_recent_chats)
+            val style = WidgetAppearance.load(context, appWidgetId)
+            val density = context.resources.displayMetrics.density
+
+            // Dynamic background bitmap (transparent -> View.GONE)
+            val bgBitmap = style.renderBackgroundBitmap(density)
+            if (bgBitmap != null) {
+                views.setViewVisibility(R.id.widget_bg_image, View.VISIBLE)
+                views.setImageViewBitmap(R.id.widget_bg_image, bgBitmap)
+            } else {
+                views.setViewVisibility(R.id.widget_bg_image, View.GONE)
+            }
+
+            // Header visibility, colors, and icon tints
+            views.setViewVisibility(R.id.widget_header, if (style.showHeader) View.VISIBLE else View.GONE)
+            views.setTextColor(R.id.widget_title, style.titleColor())
+            views.setTextColor(R.id.widget_empty, style.secondaryTextColor())
+            views.setInt(R.id.widget_header_icon, "setColorFilter", style.accentColor())
+            views.setInt(R.id.widget_refresh, "setColorFilter", style.iconTintColor())
 
             // Header title & empty view open the main app.
             val openAppIntent = Intent(context, MainActivity::class.java).apply {
@@ -155,6 +188,10 @@ class RecentChatsWidgetProvider : AppWidgetProvider() {
             )
             views.setOnClickPendingIntent(R.id.widget_refresh, refreshPending)
 
+            val rowBitmap = style.renderRowBitmap()
+            val primaryColor = style.primaryTextColor()
+            val secondaryColor = style.secondaryTextColor()
+
             if (items.isEmpty()) {
                 views.setViewVisibility(R.id.widget_empty, View.VISIBLE)
                 for (rowId in ROW_IDS) {
@@ -162,13 +199,22 @@ class RecentChatsWidgetProvider : AppWidgetProvider() {
                 }
             } else {
                 views.setViewVisibility(R.id.widget_empty, View.GONE)
-                val count = minOf(items.size, MAX_ITEMS)
+                val limit = style.maxItems.coerceIn(2, MAX_ITEMS)
+                val count = minOf(items.size, limit)
                 for (i in 0 until MAX_ITEMS) {
                     if (i < count) {
                         val item = items[i]
                         views.setViewVisibility(ROW_IDS[i], View.VISIBLE)
+                        if (rowBitmap != null) {
+                            views.setViewVisibility(ROW_BG_IDS[i], View.VISIBLE)
+                            views.setImageViewBitmap(ROW_BG_IDS[i], rowBitmap)
+                        } else {
+                            views.setViewVisibility(ROW_BG_IDS[i], View.GONE)
+                        }
+                        views.setTextColor(ROW_NAME_IDS[i], primaryColor)
+                        views.setTextColor(ROW_CHAT_IDS[i], secondaryColor)
                         views.setTextViewText(ROW_NAME_IDS[i], item.name.ifBlank { item.chaId })
-                        if (item.chatName.isNotBlank()) {
+                        if (style.showChatSubtitle && item.chatName.isNotBlank()) {
                             views.setViewVisibility(ROW_CHAT_IDS[i], View.VISIBLE)
                             views.setTextViewText(ROW_CHAT_IDS[i], item.chatName)
                         } else {
@@ -239,6 +285,10 @@ class RecentChatsWidgetProvider : AppWidgetProvider() {
                 conn.connectTimeout = HTTP_TIMEOUT_MS
                 conn.readTimeout = HTTP_TIMEOUT_MS
                 conn.setRequestProperty("Accept", "application/json")
+                val token = AppSettings.widgetToken(context).trim()
+                if (token.isNotEmpty()) {
+                    conn.setRequestProperty("risu-auth", token)
+                }
                 val cookie = try {
                     CookieManager.getInstance().getCookie(origin)
                 } catch (_: Throwable) {

@@ -21,11 +21,19 @@ data class AppSettings(
         const val KEY_STRONG = "strong_keepalive_v2"
         const val KEY_HAPTICS = "haptics_enabled"
         const val KEY_SHOW_THOUGHT_PREVIEW = "show_thought_preview"
+        const val KEY_WIDGET_TOKEN = "widget_auth_token"
 
         fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
         fun rawServer(context: Context): String =
             prefs(context).getString(KEY_SERVER, DEFAULT_SERVER) ?: DEFAULT_SERVER
+
+        fun widgetToken(context: Context): String =
+            prefs(context).getString(KEY_WIDGET_TOKEN, "") ?: ""
+
+        fun setWidgetToken(context: Context, token: String) {
+            prefs(context).edit().putString(KEY_WIDGET_TOKEN, token.trim()).apply()
+        }
 
         fun isStrongKeepAlive(context: Context): Boolean =
             prefs(context).getBoolean(KEY_STRONG, false)

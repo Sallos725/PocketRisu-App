@@ -37,6 +37,7 @@ class SettingsActivity : ComponentActivity() {
 
     private lateinit var rootFrame: FrameLayout
     private lateinit var server: EditText
+    private lateinit var widgetTokenInput: EditText
     private lateinit var strong: Switch
     private lateinit var thoughtPreviewSwitch: Switch
     private lateinit var hapticsSwitch: Switch
@@ -206,6 +207,27 @@ class SettingsActivity : ComponentActivity() {
                     "그래도 백그라운드에서 끊기면 배터리 최적화에서 제외하고, " +
                     "Samsung이라면 설정 › 배터리 › 백그라운드 사용 제한에서 PocketRisu를 '사용 안 함 앱'에서 빼 주세요."
             )
+        )
+
+        column.addView(heading("홈 화면 위젯"))
+        widgetTokenInput = EditText(this).apply {
+            setText(AppSettings.widgetToken(context))
+            hint = "prw_... (비밀번호 서버용 위젯 인증 토큰, 선택)"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+            isSingleLine = true
+        }
+        column.addView(widgetTokenInput)
+        column.addView(
+            note(
+                "비밀번호가 설정된 PocketRisu 서버에서 위젯 자동 새로고침을 쓰려면 " +
+                    "PocketRisu 설정 › 원격 접속에서 발급한 위젯 토큰을 붙여넣으세요."
+            )
+        )
+        column.addView(button("위젯 스타일 미리보기 · 설정 (투명도·테마)") {
+            startActivity(Intent(this, WidgetConfigActivity::class.java))
+        })
+        column.addView(
+            note("홈 화면에 배치된 위젯을 길게 눌러 '설정'을 선택하면 위젯마다 다른 투명도와 테마를 적용할 수도 있습니다.")
         )
 
         column.addView(heading("업데이트"))
@@ -440,10 +462,15 @@ class SettingsActivity : ComponentActivity() {
         }
         AppSettings.prefs(this).edit()
             .putString(AppSettings.KEY_SERVER, raw)
+            .putString(AppSettings.KEY_WIDGET_TOKEN, widgetTokenInput.text.toString().trim())
             .putBoolean(AppSettings.KEY_STRONG, strong.isChecked)
             .putBoolean(AppSettings.KEY_HAPTICS, hapticsSwitch.isChecked)
             .putBoolean(AppSettings.KEY_SHOW_THOUGHT_PREVIEW, thoughtPreviewSwitch.isChecked)
             .apply()
+        RecentChatsWidgetProvider.requestUpdate(this)
+        sendBroadcast(Intent(this, RecentChatsWidgetProvider::class.java).apply {
+            action = RecentChatsWidgetProvider.ACTION_REFRESH
+        })
         Toast.makeText(this, "저장했어요.", Toast.LENGTH_SHORT).show()
         startActivity(
             Intent(this, MainActivity::class.java)
