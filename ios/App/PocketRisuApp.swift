@@ -257,7 +257,8 @@ private struct LiquidGlassSetupView: View {
     var onClose: (() -> Void)? = nil
 
     @State private var serverText: String = UserDefaults.standard.string(forKey: "server_url") ?? ""
-    @State private var strongKeepAlive: Bool = UserDefaults.standard.object(forKey: "strong_keepalive") as? Bool ?? true
+    @State private var audioKeepAlive: Bool = KeepAlive.isAudioKeepAliveEnabled
+    @State private var strongKeepAlive: Bool = UserDefaults.standard.object(forKey: "strong_keepalive_v2") as? Bool ?? false
     @State private var appLockEnabled: Bool = AppLockSettings.isLockEnabled
     @State private var privacyBlurEnabled: Bool = AppLockSettings.isPrivacyBlurEnabled
     @State private var hapticsEnabled: Bool = AppLockSettings.isHapticsEnabled
@@ -386,12 +387,24 @@ private struct LiquidGlassSetupView: View {
                 .font(.headline)
                 .foregroundStyle(.white)
 
-            Toggle(isOn: $strongKeepAlive) {
+            Toggle(isOn: $audioKeepAlive) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("강력 유지 모드")
+                    Text("백그라운드 유지 (음악 공존)")
                         .font(.body.weight(.medium))
                         .foregroundStyle(.white)
-                    Text("응답 생성 중 웹 화면이 백그라운드에서 멈추지 않도록 유지합니다.")
+                    Text("다른 앱 음악을 끊지 않고 앱 완료 푸시·실시간 아일랜드를 유지합니다.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .tint(Color(red: 0.204, green: 0.827, blue: 0.600))
+
+            Toggle(isOn: $strongKeepAlive) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Web Audio 강력 유지 (순정 서버용)")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(.white)
+                    Text("서버 저널링이 없는 순정 서버 전용입니다. 켜면 다른 앱 음악이 멈출 수 있습니다.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -585,7 +598,8 @@ private struct LiquidGlassSetupView: View {
         }
         errorMessage = nil
         UserDefaults.standard.set(trimmed, forKey: "server_url")
-        UserDefaults.standard.set(strongKeepAlive, forKey: "strong_keepalive")
+        UserDefaults.standard.set(audioKeepAlive, forKey: "audio_keepalive")
+        UserDefaults.standard.set(strongKeepAlive, forKey: "strong_keepalive_v2")
         AppLockSettings.isLockEnabled = appLockEnabled
         AppLockSettings.isPrivacyBlurEnabled = privacyBlurEnabled
         AppLockSettings.isHapticsEnabled = hapticsEnabled
@@ -640,7 +654,11 @@ struct AppSettings: Equatable, Hashable {
     /// Must be called once at app launch, NEVER inside `load()` (registering
     /// defaults posts `UserDefaults.didChangeNotification` synchronously).
     static func registerDefaults() {
-        UserDefaults.standard.register(defaults: ["server_url": "", "strong_keepalive": true])
+        UserDefaults.standard.register(defaults: [
+            "server_url": "",
+            "audio_keepalive": true,
+            "strong_keepalive_v2": false,
+        ])
         AppLockSettings.registerDefaults()
     }
 
@@ -658,7 +676,7 @@ struct AppSettings: Equatable, Hashable {
     static func load() -> AppSettings {
         let defaults = UserDefaults.standard
         let raw = defaults.string(forKey: "server_url") ?? ""
-        let strong = defaults.object(forKey: "strong_keepalive") as? Bool ?? true
+        let strong = defaults.object(forKey: "strong_keepalive_v2") as? Bool ?? false
         return AppSettings(serverURL: parseServer(raw), strongKeepAlive: strong)
     }
 }

@@ -30,6 +30,10 @@ final class KeepAlive {
         })
     }
 
+    static var isAudioKeepAliveEnabled: Bool {
+        UserDefaults.standard.object(forKey: "audio_keepalive") as? Bool ?? true
+    }
+
     func start() {
         guard !isActive else { return }
         isActive = true
@@ -41,12 +45,14 @@ final class KeepAlive {
         guard isActive else { return }
         isActive = false
         player?.stop()
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        // Omit .notifyOthersOnDeactivation so background music apps do not
+        // receive spurious interruption/duck transitions when generation ends.
+        try? AVAudioSession.sharedInstance().setActive(false)
         endBackgroundTask()
     }
 
     private func resumeIfNeeded() {
-        guard isActive else { return }
+        guard isActive, Self.isAudioKeepAliveEnabled else { return }
         do {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])

@@ -17,7 +17,7 @@ data class AppSettings(
         const val DEFAULT_SERVER = ""
         private const val PREFS = "settings"
         const val KEY_SERVER = "server_url"
-        const val KEY_STRONG = "strong_keepalive"
+        const val KEY_STRONG = "strong_keepalive_v2"
         const val KEY_HAPTICS = "haptics_enabled"
 
         fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -36,7 +36,7 @@ data class AppSettings(
             val p = prefs(context)
             return AppSettings(
                 parseServer(rawServer(context)),
-                p.getBoolean(KEY_STRONG, true),
+                p.getBoolean(KEY_STRONG, false),
                 p.getBoolean(KEY_HAPTICS, true),
             )
         }

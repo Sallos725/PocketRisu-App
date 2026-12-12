@@ -78,15 +78,15 @@ class SettingsActivity : ComponentActivity() {
 
         column.addView(heading("백그라운드"))
         strong = Switch(this).apply {
-            text = "강력 유지 모드"
+            text = "Web Audio 강력 유지 (순정 서버용)"
             textSize = 16f
-            isChecked = AppSettings.prefs(context).getBoolean(AppSettings.KEY_STRONG, true)
+            isChecked = AppSettings.prefs(context).getBoolean(AppSettings.KEY_STRONG, false)
         }
         column.addView(strong)
         column.addView(
             note(
-                "켜 두면 응답을 생성하는 동안 페이지 안에서도 들리지 않는 소리를 재생해서, " +
-                    "다른 앱으로 넘어가도 페이지의 타이머가 느려지지 않게 합니다."
+                "서버 저널링이 없는 순정 서버에서만 켜세요. 기본 OFF 상태에서도 Foreground Service와 " +
+                    "서버사이드 저널링으로 백그라운드 생성이 안전하게 유지되며 다른 앱 음악이 끊기지 않습니다."
             )
         )
 
